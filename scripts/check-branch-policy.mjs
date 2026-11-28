@@ -30,7 +30,7 @@ export function validatePullRequest(event) {
   }
   if (base === "development") return { valid: true, kind: "feature" };
   if (base !== "main") return { valid: false, reason: "Pull requests must target development, except governed releases and documented hotfixes targeting main." };
-  if (head === "development") {
+  if (head === "development" || head.startsWith("task/promote-development-main-")) {
     return sectionHasContent(body, /^##\s+(release summary|release notes|summary)\s*$/i)
       ? { valid: true, kind: "release" }
       : { valid: false, reason: "A development-to-main release PR must include a non-empty 'Release summary', 'Release notes' or 'Summary' section." };

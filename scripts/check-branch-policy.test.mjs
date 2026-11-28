@@ -115,6 +115,12 @@ describe("branch governance workflow validation", () => {
     expect(validatePullRequest({ pull_request: { head: { ref: "development" }, base: { ref: "main" }, body: "## Release summary\n\n## Tests\nPassed." } }).valid).toBe(false);
   });
 
+  it("allows a documented reconciliation branch for development-to-main promotion", () => {
+    expect(validatePullRequest({ pull_request: { head: { ref: "task/promote-development-main-20261128" }, base: { ref: "main" }, body: "## Summary\n\nPreserves both branch histories while promoting development." } })).toMatchObject({ valid: true, kind: "release" });
+    expect(validatePullRequest({ pull_request: { head: { ref: "task/promote-development-main-20261128" }, base: { ref: "main" }, body: "No release summary." } }).valid).toBe(false);
+    expect(validatePullRequest({ pull_request: { head: { ref: "task/arbitrary-change" }, base: { ref: "main" }, body: "## Summary\n\nNot a governed promotion." } }).valid).toBe(false);
+  });
+
   it("requires a development reconciliation plan for production hotfixes", () => {
     expect(validatePullRequest({ pull_request: { head: { ref: "hotfix/auth" }, base: { ref: "main" }, body: "## Development reconciliation\n\nMerge this fix back immediately." } })).toMatchObject({ valid: true, kind: "hotfix" });
     expect(validatePullRequest({ pull_request: { head: { ref: "hotfix/auth" }, base: { ref: "main" }, body: "No reconciliation." } }).valid).toBe(false);
