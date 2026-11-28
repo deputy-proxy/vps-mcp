@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { projectServiceBootRecoveryAction } from './vps-sandbox-runtime.mjs';
+import { projectServiceBootRecoveryAction, assertProjectServiceStartable, isLegacyProjectServiceMountLayout } from './vps-sandbox-runtime.mjs';
 
 describe('legacy project-service boot recovery', () => {
   const record = (status) => ({
@@ -14,10 +14,21 @@ describe('legacy project-service boot recovery', () => {
     },
   });
 
-  it('requires operator review when a legacy workload has no runtime container', () => {
-    for (const status of ['creating', 'created', 'stopped', 'running', 'removing']) {
+  it('recognizes the exact legacy four-mount layout', () => {
+    expect(isLegacyProjectServiceMountLayout(record('running').projectMounts)).toBe(true);
+  });
+
+  it('requires operator review when a legacy workload has no runtime container except an interrupted removal', () => {
+    for (const status of ['creating', 'created', 'stopped', 'running']) {
       expect(projectServiceBootRecoveryAction(record(status), 'missing')).toBe('operator-review');
     }
+    expect(projectServiceBootRecoveryAction(record('removing'), 'missing')).toBe('remove');
+  });
+
+  it('reconciles an exited legacy container to stopped without restarting it', () => {
+    expect(projectServiceBootRecoveryAction(record('running'), 'exited')).toBe('reconcile-stopped');
+    expect(projectServiceBootRecoveryAction(record('stopped'), 'created')).toBe('reconcile-stopped');
+    expect(() => assertProjectServiceStartable(record('stopped'))).toThrow('legacy mounts without an isolated runtime environment');
   });
 
   it('stops a running legacy container but never removes a removed record', () => {

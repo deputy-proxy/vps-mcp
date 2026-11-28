@@ -106,6 +106,30 @@ export function expectedProjectServiceMountSources(repositoryId, releaseId, root
     };
   });
 }
+export function isLegacyProjectServiceMountLayout(projectMounts) {
+  return Boolean(projectMounts && typeof projectMounts === 'object' && !Array.isArray(projectMounts)
+    && projectMounts.runtimeConfig === undefined && projectMounts.runtimeEnv === undefined);
+}
+export function projectServiceMountLayout(projectMounts, repositoryId, workloadId) {
+  safeRepositoryId(repositoryId);
+  safeId(workloadId);
+  assert(projectMounts && typeof projectMounts === 'object' && !Array.isArray(projectMounts), 'Project-service mounts are missing');
+  const base = '/var/lib/vps-sandbox-mounts/projects/' + repositoryId + '/' + workloadId;
+  const legacy = isLegacyProjectServiceMountLayout(projectMounts);
+  const expected = legacy
+    ? { release: base + '/release', storage: base + '/storage', cache: base + '/cache', logs: base + '/logs' }
+    : { release: base + '/release', storage: base + '/storage', cache: base + '/cache', logs: base + '/logs', runtimeConfig: base + '/runtime-config' };
+  for (const [key, target] of Object.entries(expected)) {
+    assert(projectMounts[key] === target, 'Project-service mount path is not canonical');
+  }
+  if (!legacy) assert(projectMounts.runtimeEnv === base + '/runtime-config/runtime.env', 'Project runtime environment path is not canonical');
+  return { legacy, expected };
+}
+export function assertProjectServiceStartable(record) {
+  assert(record?.workloadType === 'project-service', 'Project-service operation cannot target a task workload');
+  assert(!isLegacyProjectServiceMountLayout(record.projectMounts),
+    'Project-service uses legacy mounts without an isolated runtime environment; reprovision with the current profile before starting');
+}
 function safeRestartPolicy(value = 'no') { assert(value === 'no' || value === 'unless-stopped', 'Unsupported project-service restart policy'); return value; }
 function safeArgv(value) {
   assert(Array.isArray(value) && value.length > 0 && value.length <= 64, 'Command must be a non-empty argument array');
@@ -1539,13 +1563,9 @@ async function createWorkload(request) {
   }
 }
 async function verifyProjectServiceMounts(projectMounts, repositoryId, workloadId) {
-  const base = '/var/lib/vps-sandbox-mounts/projects/' + repositoryId + '/' + workloadId;
+  const { legacy, expected } = projectServiceMountLayout(projectMounts, repositoryId, workloadId);
   const expectedSources = expectedProjectServiceMountSources(repositoryId, projectMounts.releaseId);
-  for (const [key, suffix] of [
-    ['release', 'release'], ['storage', 'storage'], ['cache', 'cache'], ['logs', 'logs'], ['runtimeConfig', 'runtime-config'],
-  ]) {
-    const target = base + '/' + suffix;
-    assert(projectMounts[key] === target, 'Project-service mount path is not canonical');
+  for (const [key, target] of Object.entries(expected)) {
     const mountedSource = path.resolve((await execFileAsync('/usr/bin/findmnt', ['-n', '-o', 'FSROOT', '--mountpoint', target], { encoding: 'utf8', timeout: 5000, maxBuffer: 8192 })).stdout.trim());
     assert(expectedSources.filter((sources) => sources[key] === mountedSource).length === 1,
       'Project-service mount source does not match exactly one configured canonical repository and release root');
@@ -1559,9 +1579,10 @@ async function verifyProjectServiceMounts(projectMounts, repositoryId, workloadI
     // bind mount in buildContainerCreateArgs; do not misread the service's older
     // propagated mount clone as the broker's authoritative mount.
   }
-  assert(projectMounts.runtimeEnv === base + '/runtime-config/runtime.env', 'Project runtime environment mount path is not canonical');
-  const runtimeEnvStat = await fs.lstat(projectMounts.runtimeEnv);
-  assert(runtimeEnvStat.isFile() && !runtimeEnvStat.isSymbolicLink() && await fs.realpath(projectMounts.runtimeEnv) === projectMounts.runtimeEnv, 'Project runtime environment must be a canonical regular file');
+  if (!legacy) {
+    const runtimeEnvStat = await fs.lstat(projectMounts.runtimeEnv);
+    assert(runtimeEnvStat.isFile() && !runtimeEnvStat.isSymbolicLink() && await fs.realpath(projectMounts.runtimeEnv) === projectMounts.runtimeEnv, 'Project runtime environment must be a canonical regular file');
+  }
 }
 async function inspectProjectPod(repositoryId) {
   const name = projectPodName(repositoryId);
@@ -1610,8 +1631,10 @@ export function validateProjectServiceContainerMounts(value, projectMounts) {
     { source: projectMounts.storage, destination: '/app/storage', readWrite: true },
     { source: projectMounts.cache, destination: '/app/bootstrap/cache', readWrite: true },
     { source: projectMounts.logs, destination: '/app/storage/logs', readWrite: true },
-    { source: projectMounts.runtimeEnv, destination: '/app/.env', readWrite: false },
   ];
+  const legacy = isLegacyProjectServiceMountLayout(projectMounts);
+  assert(legacy || (projectMounts.runtimeConfig !== undefined && projectMounts.runtimeEnv !== undefined), 'Project-service runtime configuration mounts are incomplete');
+  if (!legacy) expected.push({ source: projectMounts.runtimeEnv, destination: '/app/.env', readWrite: false });
   const allowedBindDestinations = new Set([...expected.map((mount) => mount.destination), '/etc/hosts', '/etc/hostname', '/etc/resolv.conf']);
   const bindMounts = value.Mounts.filter((mount) => mount.Type === 'bind');
   assert(bindMounts.every((mount) => allowedBindDestinations.has(mount.Destination)), 'Project service contains an unexpected host bind mount');
@@ -2324,7 +2347,9 @@ async function inspectProjectServiceWorkload(workloadId) {
   await writeRecord(updated);
   let health = { status: 'unknown', checkedAt: new Date().toISOString(), checks: [] };
   if (status === 'running') {
-    try {
+    if (isLegacyProjectServiceMountLayout(record.projectMounts)) {
+      health = { status: 'unknown', checkedAt: new Date().toISOString(), checks: ['legacy-runtime-config-unavailable'] };
+    } else try {
       const checked = await waitForProjectServiceHealth(
         () => runPodman(['exec', '--user', '10001:10001', runtimeId, ...projectServiceHealthProbeCommand()], 5000, 8192),
         { attempts: 1, intervalMs: 0 },
@@ -2411,6 +2436,7 @@ async function verifyProjectServiceCgroupV2Limits(runtimeId, resources) {
 async function startProjectServiceWorkload(workloadId) {
   const initialRecord = await readRecord(workloadId);
   assert(initialRecord.workloadType === 'project-service' && initialRecord.status !== 'removed', 'Project-service operation cannot target a removed or task workload');
+  assertProjectServiceStartable(initialRecord);
   const record = { ...initialRecord, status: 'starting', desiredState: 'running', updatedAt: new Date().toISOString() };
   await writeRecord(record);
   const reservations = await readReservations();
@@ -3253,9 +3279,12 @@ async function dashboardInventory() {
 
 export function projectServiceBootRecoveryAction(record, runtimeState) {
   if (record.workloadType !== 'project-service' || record.status === 'removed') return 'skip';
-  const legacyMountLayout = Boolean(record.projectMounts) && record.projectMounts.runtimeConfig === undefined && record.projectMounts.runtimeEnv === undefined;
-  if (legacyMountLayout) return runtimeState === 'running' ? 'stop' : 'operator-review';
   if (record.status === 'removing') return 'remove';
+  if (isLegacyProjectServiceMountLayout(record.projectMounts)) {
+    if (runtimeState === 'running') return 'stop';
+    if (runtimeState === 'exited' || runtimeState === 'created') return 'reconcile-stopped';
+    return 'operator-review';
+  }
   if (record.status === 'stopping') return runtimeState === 'missing' ? 'operator-review' : 'stop';
   if (record.desiredState === 'running') return runtimeState === 'missing' ? 'operator-review' : 'start';
   if (record.desiredState === 'stopped') {
@@ -3297,6 +3326,15 @@ async function recoverProjectServiceWorkloads() {
         results.push({ workloadId: record.id, action, status: 'unknown' });
         return;
       }
+      if (action === 'reconcile-stopped') {
+        const stopped = { ...record, runtimeId, desiredState: 'stopped', status: 'stopped', updatedAt: new Date().toISOString() };
+        await writeRecord(stopped);
+        await appendAudit('project-service.legacy-state-reconciled', {
+          workloadId: record.id, repositoryId: record.repositoryId, runtimeState, restartBlocked: true,
+        });
+        results.push({ workloadId: record.id, action, status: 'stopped' });
+        return;
+      }
       if (action === 'reconcile-create') {
         await verifyProjectServiceRestartPolicy(record, runtimeId);
         await verifyProjectServicePod(record, runtimeId);
@@ -3326,7 +3364,7 @@ async function recoverProjectServiceWorkloads() {
       await appendAudit('project-service.boot-recovery.failed', { workloadId: candidate.id, repositoryId: candidate.repositoryId, error: safeError(error) });
     }
   }
-  const summary = { scanned: records.length, recovered: results.filter((item) => ['start', 'stop', 'remove', 'reconcile-create'].includes(item.action)).length, operatorReview: results.filter((item) => ['operator-review', 'error'].includes(item.action)).length, results };
+  const summary = { scanned: records.length, recovered: results.filter((item) => ['start', 'stop', 'remove', 'reconcile-create', 'reconcile-stopped'].includes(item.action)).length, operatorReview: results.filter((item) => ['operator-review', 'error'].includes(item.action)).length, results };
   await appendAudit('project-service.boot-recovery.completed', { scanned: summary.scanned, recovered: summary.recovered, operatorReview: summary.operatorReview });
   return summary;
 }
