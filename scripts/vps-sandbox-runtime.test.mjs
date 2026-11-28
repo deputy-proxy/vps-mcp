@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, validateProjectServiceContainerMounts } from './vps-sandbox-runtime.mjs';
+import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity } from './vps-sandbox-runtime.mjs';
 import { resourceReservationMatches } from './resource-governance.mjs';
 import { projectPodName } from './project-pod.mjs';
 import { projectDependencyWorkloadId } from './project-dependency.mjs';
@@ -781,5 +781,69 @@ describe('project dependency boot recovery policy', () => {
     [{ ...dependency, desiredState: 'stopped' }, 'running', 'running', 'operator-review'],
   ])('reconciles dependency %s / %s / parent %s -> %s', (record, state, parent, expected) => {
     expect(projectDependencyBootRecoveryAction(record, state, parent)).toBe(expected);
+  });
+});
+
+
+describe('project-service container security inspection', () => {
+  const base = {
+    HostConfig: {
+      ReadonlyRootfs: true,
+      Privileged: false,
+      RestartPolicy: { Name: 'unless-stopped' },
+      SecurityOpt: ['no-new-privileges', 'seccomp=/usr/share/containers/seccomp.json'],
+      CapAdd: [],
+      CapDrop: ['ALL'],
+    },
+    Config: {},
+  };
+
+  it('accepts the literal ALL capability-drop representation', () => {
+    expect(validateProjectServiceContainerSecurity(base, 'unless-stopped')).toEqual({ verified: true });
+  });
+
+  it('accepts Podman 4.9 expanded capability drops when its create command records --cap-drop=ALL', () => {
+    const expanded = {
+      ...base,
+      HostConfig: {
+        ...base.HostConfig,
+        CapDrop: [
+          'CAP_CHOWN', 'CAP_DAC_OVERRIDE', 'CAP_FOWNER', 'CAP_FSETID', 'CAP_KILL',
+          'CAP_NET_BIND_SERVICE', 'CAP_SETFCAP', 'CAP_SETGID', 'CAP_SETPCAP',
+          'CAP_SETUID', 'CAP_SYS_CHROOT',
+        ],
+      },
+      Config: { CreateCommand: ['/usr/bin/podman', 'create', '--cap-drop=ALL'] },
+    };
+    expect(validateProjectServiceContainerSecurity(expanded, 'unless-stopped')).toEqual({ verified: true });
+  });
+
+  it('rejects an expanded capability list without recorded all-capability dropping', () => {
+    const expanded = {
+      ...base,
+      HostConfig: { ...base.HostConfig, CapDrop: ['CAP_CHOWN', 'CAP_DAC_OVERRIDE'] },
+      Config: { CreateCommand: ['/usr/bin/podman', 'create'] },
+    };
+    expect(() => validateProjectServiceContainerSecurity(expanded, 'unless-stopped'))
+      .toThrow('runtime security contract');
+  });
+
+  it('rejects capability additions even when the create command drops ALL', () => {
+    const unsafe = {
+      ...base,
+      HostConfig: { ...base.HostConfig, CapAdd: ['CAP_NET_ADMIN'] },
+      Config: { CreateCommand: ['/usr/bin/podman', 'create', '--cap-drop=ALL'] },
+    };
+    expect(() => validateProjectServiceContainerSecurity(unsafe, 'unless-stopped'))
+      .toThrow('runtime security contract');
+  });
+
+  it('rejects missing capability-drop evidence and mismatched restart policy', () => {
+    expect(() => validateProjectServiceContainerSecurity({
+      ...base,
+      HostConfig: { ...base.HostConfig, CapDrop: [] },
+    }, 'unless-stopped')).toThrow('runtime security contract');
+    expect(() => validateProjectServiceContainerSecurity(base, 'no'))
+      .toThrow('runtime security contract');
   });
 });

@@ -1647,6 +1647,23 @@ export function validateProjectServiceContainerMounts(value, projectMounts) {
   return { verified: true, count: expected.length };
 }
 
+export function validateProjectServiceContainerSecurity(value, restartPolicy) {
+  const host = value?.HostConfig;
+  const capDrop = host?.CapDrop;
+  const createCommand = value?.Config?.CreateCommand;
+  const createCommandDropsAll = Array.isArray(createCommand) && createCommand.some((argument, index) =>
+    argument === '--cap-drop=ALL' || (argument === '--cap-drop' && createCommand[index + 1] === 'ALL'));
+  const expandedCapabilityDropList = Array.isArray(capDrop) && capDrop.length > 0
+    && capDrop.every((capability) => /^CAP_[A-Z0-9_]+$/.test(capability));
+  const dropsAllCapabilities = Array.isArray(capDrop)
+    && (capDrop.includes('ALL') || (createCommandDropsAll && expandedCapabilityDropList));
+  assert(host?.ReadonlyRootfs === true && host?.Privileged !== true && host?.RestartPolicy?.Name === restartPolicy
+    && host?.SecurityOpt?.includes('no-new-privileges') && host?.SecurityOpt?.some((option) => option.startsWith('seccomp='))
+    && Array.isArray(host?.CapAdd) && host.CapAdd.length === 0 && dropsAllCapabilities,
+  'Project-service runtime security contract does not match its durable record');
+  return { verified: true };
+}
+
 async function verifyProjectServicePod(record, runtimeId) {
   assert(record.podName === projectPodName(record.repositoryId), 'Project-service pod identity does not match its repository');
   const pod = await inspectProjectPod(record.repositoryId);
@@ -1666,10 +1683,7 @@ async function verifyProjectServicePod(record, runtimeId) {
       && member.Config?.Labels?.['io.cr8or.vps-mcp.image-digest'] === record.image.slice(record.image.lastIndexOf('@') + 1),
     'Project-service labels do not match its registered environment profile');
   }
-  assert(member.HostConfig?.ReadonlyRootfs === true && member.HostConfig?.Privileged !== true && member.HostConfig?.RestartPolicy?.Name === record.restartPolicy
-    && member.HostConfig?.SecurityOpt?.includes('no-new-privileges') && member.HostConfig?.SecurityOpt?.some((value) => value.startsWith('seccomp='))
-    && member.HostConfig?.CapDrop?.includes('ALL'),
-  'Project-service runtime security contract does not match its durable record');
+  validateProjectServiceContainerSecurity(member, record.restartPolicy);
   if (record.profileId && record.profileVersion) validateProjectServiceContainerMounts(member, record.projectMounts);
   return pod;
 }
