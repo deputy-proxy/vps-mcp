@@ -63,7 +63,7 @@ jobs:
         uses: actions/github-script@v7
         env:
           QUALITY_RESULT: ${{ job.status }}
-          QUALITY_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          QUALITY_SHA: ${{ github.sha }}
         with:
           script: |
             const result = process.env.QUALITY_RESULT;
