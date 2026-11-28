@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, validateProjectServiceContainerMounts } from './vps-sandbox-runtime.mjs';
+import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, validateProjectServiceContainerMounts } from './vps-sandbox-runtime.mjs';
 import { resourceReservationMatches } from './resource-governance.mjs';
 import { projectPodName } from './project-pod.mjs';
 import { projectDependencyWorkloadId } from './project-dependency.mjs';
@@ -58,7 +58,7 @@ describe('persistent project-service PHP-FPM health checks', () => {
 
 describe('project-service container mount contract', () => {
   const root = '/var/lib/vps-sandbox-mounts/projects/repo/workload';
-  const mounts = { release: `${root}/release`, storage: `${root}/storage`, cache: `${root}/cache`, logs: `${root}/logs`, runtimeEnv: `${root}/runtime-config/runtime.env` };
+  const mounts = { release: `${root}/release`, storage: `${root}/storage`, cache: `${root}/cache`, logs: `${root}/logs`, runtimeConfig: `${root}/runtime-config`, runtimeEnv: `${root}/runtime-config/runtime.env` };
   const inspected = { Mounts: [
     { Type: 'bind', Source: mounts.release, Destination: '/app', RW: false },
     { Type: 'bind', Source: mounts.storage, Destination: '/app/storage', RW: true },
@@ -69,9 +69,35 @@ describe('project-service container mount contract', () => {
   it('accepts only the canonical read-only release and runtime config plus writable data mounts', () => {
     expect(validateProjectServiceContainerMounts(inspected, mounts)).toEqual({ verified: true, count: 5 });
   });
+  it('accepts the exact four-mount legacy layout without inventing a runtime config mount', () => {
+    const legacy = { release: mounts.release, storage: mounts.storage, cache: mounts.cache, logs: mounts.logs };
+    expect(isLegacyProjectServiceMountLayout(legacy)).toBe(true);
+    expect(validateProjectServiceContainerMounts({ Mounts: inspected.Mounts.slice(0, 4) }, legacy)).toEqual({ verified: true, count: 4 });
+  });
+  it('rejects partial runtime configuration and unexpected legacy bind mounts', () => {
+    expect(() => validateProjectServiceContainerMounts(inspected, { ...mounts, runtimeEnv: undefined })).toThrow('runtime configuration mounts are incomplete');
+    const legacy = { release: mounts.release, storage: mounts.storage, cache: mounts.cache, logs: mounts.logs };
+    expect(() => validateProjectServiceContainerMounts({ Mounts: inspected.Mounts }, legacy)).toThrow('unexpected');
+  });
   it('rejects unexpected host mounts and writable application configuration', () => {
     expect(() => validateProjectServiceContainerMounts({ Mounts: [...inspected.Mounts, { Type: 'bind', Source: '/etc/shadow', Destination: '/run/shadow', RW: false }] }, mounts)).toThrow('unexpected host bind mount');
     expect(() => validateProjectServiceContainerMounts({ Mounts: inspected.Mounts.map((mount) => mount.Destination === '/app/.env' ? { ...mount, RW: true } : mount) }, mounts)).toThrow('canonical read/write contract');
+  });
+});
+
+describe('project-service mount layout compatibility', () => {
+  const workloadId = '234e5321-b4d7-4d4f-be92-ce56a984adaa';
+  const base = `/var/lib/vps-sandbox-mounts/projects/repo/${workloadId}`;
+  const legacy = { releaseId: '334e5321-b4d7-4d4f-be92-ce56a984adaa', release: `${base}/release`, storage: `${base}/storage`, cache: `${base}/cache`, logs: `${base}/logs` };
+  it('derives and validates canonical legacy and current mount layouts', () => {
+    expect(projectServiceMountLayout(legacy, 'repo', workloadId)).toEqual({
+      legacy: true, expected: { release: `${base}/release`, storage: `${base}/storage`, cache: `${base}/cache`, logs: `${base}/logs` },
+    });
+    expect(projectServiceMountLayout({ ...legacy, runtimeConfig: `${base}/runtime-config`, runtimeEnv: `${base}/runtime-config/runtime.env` }, 'repo', workloadId).legacy).toBe(false);
+  });
+  it('rejects non-canonical legacy paths and partial runtime config metadata', () => {
+    expect(() => projectServiceMountLayout({ ...legacy, logs: '/tmp/logs' }, 'repo', workloadId)).toThrow('not canonical');
+    expect(() => projectServiceMountLayout({ ...legacy, runtimeEnv: `${base}/runtime-config/runtime.env` }, 'repo', workloadId)).toThrow('not canonical');
   });
 });
 
@@ -81,10 +107,13 @@ describe('project-service boot recovery policy', () => {
     ...project(status),
     projectMounts: { releaseId: '18800000-0000-4000-8000-000000000001', release: '/var/lib/vps-sandbox-mounts/projects/repo/workload/release', storage: '/var/lib/vps-sandbox-mounts/projects/repo/workload/storage', cache: '/var/lib/vps-sandbox-mounts/projects/repo/workload/cache', logs: '/var/lib/vps-sandbox-mounts/projects/repo/workload/logs' },
   });
-  it('never restarts a legacy project service missing its runtime configuration mount', () => {
-    expect(projectServiceBootRecoveryAction(legacyProject('running'), 'exited')).toBe('operator-review');
+  it('never restarts a legacy project service and reconciles observed stopped state', () => {
+    expect(projectServiceBootRecoveryAction(legacyProject('running'), 'exited')).toBe('reconcile-stopped');
+    expect(projectServiceBootRecoveryAction(legacyProject('running'), 'created')).toBe('reconcile-stopped');
     expect(projectServiceBootRecoveryAction(legacyProject('running'), 'running')).toBe('stop');
-    expect(projectServiceBootRecoveryAction(legacyProject('stopped'), 'exited')).toBe('operator-review');
+    expect(projectServiceBootRecoveryAction(legacyProject('stopped'), 'missing')).toBe('operator-review');
+    expect(() => assertProjectServiceStartable(legacyProject('stopped'))).toThrow('legacy mounts without an isolated runtime environment');
+    expect(projectServiceBootRecoveryAction(project('removed'), 'missing')).toBe('skip');
   });
   it.each([
     [project('running'), 'running', 'start'],
