@@ -192,3 +192,20 @@ describe('resource governance', () => {
     expect(await fs.readdir(temporary)).toEqual([]);
   });
 });
+
+
+describe('shared infrastructure resource accounting', () => {
+  it('charges a shared service once globally without charging it to an individual repository', () => {
+    const shared = { workloadType: 'shared-service', repositoryId: 'vps-shared-services', status: 'running', resources: { cpuMilli: 1000, memoryMiB: 2048, pids: 256, diskMiB: 20480 } };
+    const usage = calculateResourceUsage([shared], []);
+    expect(usage).toMatchObject({ cpuMilli: 1000, memoryMiB: 2048, pids: 256, diskMiB: 20480 });
+    expect(usage.byRepository['vps-shared-services']).toBeUndefined();
+  });
+
+  it('admits a shared service against global limits without consuming a per-project budget', () => {
+    const budget = { globalCpuMilli: 2000, globalMemoryMiB: 4096, globalPids: 1024, globalDiskMiB: 50000, perRepositoryCpuMilli: 500, perRepositoryMemoryMiB: 512, perRepositoryPids: 128, perRepositoryDiskMiB: 10000, diskReserveBytes: 1024, diskWarningBytes: 2048, maxActiveTasks: 4 };
+    const result = evaluateResourceRequest({ records: [], reservations: [], requested: { workloadType: 'shared-service', repositoryId: 'vps-shared-services', resources: { cpuMilli: 1000, memoryMiB: 2048, pids: 256, diskMiB: 20480 } }, budget, freeDiskBytes: 30 * 1024 ** 3 });
+    expect(result.allowed).toBe(true);
+    expect(result.charged).toEqual({ cpuMilli: 1000, memoryMiB: 2048, pids: 256, diskMiB: 20480 });
+  });
+});
