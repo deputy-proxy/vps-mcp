@@ -1923,7 +1923,11 @@ async function ensureSharedMySqlService() {
         });
         assert(recoveryAction === 'replace',
           'Legacy shared MySQL entrypoint configuration cannot be replaced while project consumers are active; operator review is required');
-        if (verified.identity.state === 'running') await runPodman(['stop', runtimeId], 60_000);
+        // Persist the recovery intent first. If stop/remove or audit logging is
+        // interrupted, the next ensure call can rediscover the named container.
+        record = { ...record, runtimeId: null, status: 'creating', updatedAt: new Date().toISOString() };
+        await writeRecord(record);
+        if (verified.identity.state === 'running') await runPodman(['stop', '--time', '60', runtimeId], 75_000);
         // No -v is used: the bind-mounted database directory is deliberately preserved.
         await runPodman(['rm', '--force', runtimeId], 60_000);
         await appendAudit('shared-mysql.legacy-container-replaced', {
@@ -1933,8 +1937,6 @@ async function ensureSharedMySqlService() {
           activeProjectConsumers,
           dataDirectoryPreserved: true,
         });
-        record = { ...record, runtimeId: null, status: 'creating', updatedAt: new Date().toISOString() };
-        await writeRecord(record);
       } else {
         record = { ...record, runtimeId, status: verified.identity.state === 'running' ? 'running' : 'stopped', updatedAt: new Date().toISOString() };
         await writeRecord(record);
