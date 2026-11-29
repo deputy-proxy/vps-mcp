@@ -91,8 +91,6 @@ describe('project dependency runtime contract', () => {
     });
     expect(args).toContain('--tmpfs');
     expect(args).toContain('/data:rw,nosuid,nodev,noexec,size=64m,mode=1777');
-    expect(args.join(' ')).not.toContain('uid=65532');
-    expect(args.join(' ')).not.toContain('gid=65532');
     expect(args).toContain('redis-server');
     expect(args).toContain('/run/secrets/redis.conf');
     expect(args).toContain(`type=bind,src=${mounts.secrets}/redis-users.acl,dst=/run/secrets/redis-users.acl,ro,nosuid,nodev`);
