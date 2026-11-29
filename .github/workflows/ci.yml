@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   quality:
-    name: Quality workflow
+    name: quality
     needs: project-dependency-images
     if: always()
     runs-on: ubuntu-latest
