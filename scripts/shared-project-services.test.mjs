@@ -93,6 +93,39 @@ describe('shared project MySQL service contract', () => {
       State: { Status: 'running' },
     };
     expect(validateSharedMySqlInspection(base).state).toBe('running');
+
+    const podman49Expanded = {
+      ...base,
+      HostConfig: {
+        ...base.HostConfig,
+        CapDrop: [
+          'CAP_CHOWN', 'CAP_DAC_OVERRIDE', 'CAP_FOWNER', 'CAP_FSETID', 'CAP_KILL',
+          'CAP_NET_BIND_SERVICE', 'CAP_SETFCAP', 'CAP_SETGID', 'CAP_SETPCAP',
+          'CAP_SETUID', 'CAP_SYS_CHROOT',
+        ],
+      },
+      Config: { ...base.Config, CreateCommand: ['/usr/bin/podman', 'create', '--cap-drop=ALL'] },
+    };
+    expect(validateSharedMySqlInspection(podman49Expanded).state).toBe('running');
+
+    const separatedCapDropArgument = {
+      ...podman49Expanded,
+      Config: { ...podman49Expanded.Config, CreateCommand: ['/usr/bin/podman', 'create', '--cap-drop', 'ALL'] },
+    };
+    expect(validateSharedMySqlInspection(separatedCapDropArgument).state).toBe('running');
+
+    const incompleteDrop = {
+      ...podman49Expanded,
+      HostConfig: { ...podman49Expanded.HostConfig, CapDrop: ['CAP_CHOWN', 'CAP_DAC_OVERRIDE'] },
+      Config: { ...base.Config, CreateCommand: ['/usr/bin/podman', 'create'] },
+    };
+    expect(() => validateSharedMySqlInspection(incompleteDrop)).toThrow('container security contract');
+
+    const capabilityAdded = {
+      ...podman49Expanded,
+      HostConfig: { ...podman49Expanded.HostConfig, CapAdd: ['CAP_NET_ADMIN'] },
+    };
+    expect(() => validateSharedMySqlInspection(capabilityAdded)).toThrow('container security contract');
     expect(() => validateSharedMySqlInspection({ ...base, HostConfig: { ...base.HostConfig, NetworkMode: 'bridge' } })).toThrow('must not have a network interface');
     expect(() => validateSharedMySqlInspection({ ...base, Config: { ...base.Config, Cmd: ['mysqld'] } })).toThrow('server network, local-file and connection hardening flags are invalid');
   });
