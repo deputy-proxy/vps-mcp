@@ -130,8 +130,18 @@ export function validateSharedMySqlInspection(value, expected = {}) {
     && item.Config?.Labels?.['io.cr8or.vps-mcp.workload'] === SHARED_MYSQL_SERVICE.workloadId,
   'Shared MySQL runtime labels do not match the durable service identity');
   assert(item.HostConfig?.NetworkMode === 'none', 'Shared MySQL must not have a network interface');
-  assert(item.HostConfig?.ReadonlyRootfs === true && item.HostConfig?.Privileged !== true
-    && item.HostConfig?.SecurityOpt?.some((option) => option === 'no-new-privileges' || option === 'no-new-privileges:true') && item.HostConfig?.CapDrop?.includes('ALL'),
+  const host = item.HostConfig;
+  const capDrop = host?.CapDrop;
+  const createCommand = item.Config?.CreateCommand;
+  const createCommandDropsAll = Array.isArray(createCommand) && createCommand.some((argument, index) =>
+    argument === '--cap-drop=ALL' || (argument === '--cap-drop' && createCommand[index + 1] === 'ALL'));
+  const expandedCapabilityDropList = Array.isArray(capDrop) && capDrop.length > 0
+    && capDrop.every((capability) => /^CAP_[A-Z0-9_]+$/.test(capability));
+  const dropsAllCapabilities = Array.isArray(capDrop)
+    && (capDrop.includes('ALL') || (createCommandDropsAll && expandedCapabilityDropList));
+  assert(host?.ReadonlyRootfs === true && host?.Privileged !== true
+    && host?.SecurityOpt?.some((option) => option === 'no-new-privileges' || option === 'no-new-privileges:true')
+    && Array.isArray(host?.CapAdd) && host.CapAdd.length === 0 && dropsAllCapabilities,
   'Shared MySQL container security contract is invalid');
   assert(item.HostConfig?.RestartPolicy?.Name === 'no', 'Shared MySQL restart policy must be controlled by ordered service recovery');
   const serverCommand = item.Config?.Cmd ?? [];
