@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { redactSensitiveText } from './secret-redaction.mjs';
 import { buildProjectPodCreateArgs, buildProjectPodMemberArgs, projectPodName, validateProjectPodInspection, validateProjectPodInfraInspection, validateProjectPodMemberInspection } from './project-pod.mjs';
 import { APPROVED_PROJECT_DEPENDENCY_IMAGES, APPROVED_PROJECT_SERVICE_IMAGES, DEPENDENCIES, PROJECT_DEPENDENCY_RESOURCES, assertProjectDependencyContainerCreationAllowed, buildProjectDependencyCreateArgs, dependencyHealthCommand, dependencyStagingPaths, projectDependencyWorkloadId, validateProjectDependencyInspection } from './project-dependency.mjs';
-import { SHARED_MYSQL_SERVICE, buildSharedMySqlCreateArgs, sharedProjectDatabaseIdentity, sharedProjectDatabaseProvisionSql, sharedProjectDatabaseRevokeSql, assertSharedProjectDatabaseDump, sharedMySqlBootRecoveryAction, validateSharedMySqlInspection } from './shared-project-services.mjs';
+import { SHARED_MYSQL_SERVICE, buildSharedMySqlCreateArgs, sharedProjectDatabaseIdentity, sharedProjectDatabaseProvisionSql, sharedProjectDatabaseRevokeSql, assertSharedProjectDatabaseDump, sharedMySqlBootRecoveryAction, sharedMySqlEntrypointRecoveryAction, validateSharedMySqlInspection } from './shared-project-services.mjs';
 import { MAX_BACKUP_ARTIFACT_BYTES, createProjectBackupManifest, decodeProjectBackupKey, decryptProjectBackupArtifact, encryptProjectBackupArtifact, validateProjectBackupManifest, replaceProjectStorageContents } from './project-backup.mjs';
 import { resourceBudget, calculateResourceUsage, evaluateResourceRequest, cleanupEligibility, withDurableLocks, auditSafeValue, diskPressureLevel, operationReplayDecision, orphanContainerEligibility, staleLockIsReapable, staleTemporaryFile, createWorkloadReplayDecision, resourceReservationMatches } from './resource-governance.mjs';
 
@@ -1409,6 +1409,28 @@ async function resolveRuntimeId(record) {
   return valid ? id : null;
 }
 
+
+async function resolveSharedMySqlRuntimeId(record) {
+  assert(record?.workloadType === 'shared-service' && record.serviceId === SHARED_MYSQL_SERVICE.id,
+    'Shared MySQL runtime resolution received a different workload');
+  // Prefer the canonical name because an operator may have replaced the
+  // container while the durable record still contains its previous ID.
+  try {
+    const named = (await runPodman(['inspect', '--format', '{{.Id}}', 'vps-shared-mysql'])).stdout.trim().toLowerCase();
+    assert(/^[a-f0-9]{12,64}$/.test(named), 'Shared MySQL named container returned an invalid runtime ID');
+    assert(await verifyRuntimeContainerIdentity(record, named),
+      'Shared MySQL named container does not match the durable service identity');
+    return named;
+  } catch (error) {
+    if (!isContainerNotFound(error)) throw error;
+  }
+  if (record.runtimeId) {
+    const valid = await verifyRuntimeContainerIdentity(record, record.runtimeId);
+    if (valid) return record.runtimeId;
+  }
+  return null;
+}
+
 function commandFingerprint(command) {
   return createHash('sha256').update(JSON.stringify(command ?? null)).digest('hex');
 }
@@ -1830,7 +1852,7 @@ async function readProjectRuntimeEnvironment(repositoryId) {
   }
   return values;
 }
-async function verifySharedMySqlContainer(record, runtimeId = record.runtimeId) {
+async function verifySharedMySqlContainer(record, runtimeId = record.runtimeId, options = {}) {
   assert(record.workloadType === 'shared-service' && record.serviceId === SHARED_MYSQL_SERVICE.id
     && record.id === SHARED_MYSQL_SERVICE.workloadId && record.repositoryId === SHARED_SERVICE_REPOSITORY_ID,
   'Shared MySQL operation cannot target another workload');
@@ -1838,7 +1860,7 @@ async function verifySharedMySqlContainer(record, runtimeId = record.runtimeId) 
   const raw = await runPodman(['inspect', '--format', '{{json .}}', runtimeId]);
   let inspected;
   try { inspected = JSON.parse(raw.stdout.trim()); } catch { throw new Error('Podman returned invalid shared MySQL inspection JSON'); }
-  const identity = validateSharedMySqlInspection(inspected);
+  const identity = validateSharedMySqlInspection(inspected, {}, options);
   assert(inspected.Id === runtimeId, 'Shared MySQL runtime ID does not match its durable record');
   assert(String(inspected.Config?.User ?? '').split(':')[0] === '65532', 'Shared MySQL must run as the approved non-root image user');
   const state = await inspectContainerState(runtimeId);
@@ -1869,7 +1891,10 @@ async function ensureSharedMySqlService() {
     'Shared MySQL durable record is bound to different immutable service attributes');
     assert(record.status !== 'removed', 'Shared MySQL service record is terminally removed; operator review is required');
     if (record.quotaInfo) assert(JSON.stringify(record.quotaInfo) === JSON.stringify(serviceQuotaInfo), 'Shared MySQL service quota identity changed; operator review is required');
-    const runtimeId = record.runtimeId ?? await resolveRuntimeId(record);
+    // Resolve by durable identity first, then by the canonical container name.
+    // This repairs a stale runtime ID only when the replacement container still
+    // carries the exact shared-service workload labels.
+    const runtimeId = await resolveRuntimeId(record);
     if (!runtimeId) {
       let named = null;
       try { named = (await runPodman(['inspect', '--format', '{{.Id}}', 'vps-shared-mysql'])).stdout.trim(); }
@@ -1878,9 +1903,44 @@ async function ensureSharedMySqlService() {
       record = { ...record, runtimeId: null, status: 'creating', updatedAt: new Date().toISOString() };
       await writeRecord(record);
     } else {
-      const verified = await verifySharedMySqlContainer(record, runtimeId);
-      record = { ...record, runtimeId, status: verified.identity.state === 'running' ? 'running' : 'stopped', updatedAt: new Date().toISOString() };
-      await writeRecord(record);
+      const verified = await verifySharedMySqlContainer(record, runtimeId, { allowLegacyEntrypoint: true });
+      if (!verified.identity.entrypointOptionsValid) {
+        const consumers = (await readWorkloadRecords()).filter((item) =>
+          item.workloadType === 'project-service' && item.status !== 'removed'
+          && item.dependencies?.some((dependency) => dependency.name === 'mysql' && dependency.serviceId === SHARED_MYSQL_SERVICE.id));
+        let activeProjectConsumers = 0;
+        for (const consumer of consumers) {
+          if (consumer.status === 'running' || consumer.desiredState === 'running') {
+            activeProjectConsumers += 1;
+            continue;
+          }
+          const consumerRuntimeId = consumer.runtimeId ?? await resolveRuntimeId(consumer);
+          if (consumerRuntimeId && await inspectContainerState(consumerRuntimeId) === 'running') activeProjectConsumers += 1;
+        }
+        const recoveryAction = sharedMySqlEntrypointRecoveryAction({
+          entrypointOptionsValid: verified.identity.entrypointOptionsValid,
+          activeProjectConsumers,
+        });
+        assert(recoveryAction === 'replace',
+          'Legacy shared MySQL entrypoint configuration cannot be replaced while project consumers are active; operator review is required');
+        // Persist the recovery intent first. If stop/remove or audit logging is
+        // interrupted, the next ensure call can rediscover the named container.
+        record = { ...record, runtimeId: null, status: 'creating', updatedAt: new Date().toISOString() };
+        await writeRecord(record);
+        if (verified.identity.state === 'running') await runPodman(['stop', '--time', '60', runtimeId], 75_000);
+        // No -v is used: the bind-mounted database directory is deliberately preserved.
+        await runPodman(['rm', '--force', runtimeId], 60_000);
+        await appendAudit('shared-mysql.legacy-container-replaced', {
+          serviceId: SHARED_MYSQL_SERVICE.id,
+          workloadId: SHARED_MYSQL_SERVICE.workloadId,
+          previousRuntimeId: runtimeId,
+          activeProjectConsumers,
+          dataDirectoryPreserved: true,
+        });
+      } else {
+        record = { ...record, runtimeId, status: verified.identity.state === 'running' ? 'running' : 'stopped', updatedAt: new Date().toISOString() };
+        await writeRecord(record);
+      }
     }
   }
   if (!record) {
@@ -1970,7 +2030,7 @@ async function recoverSharedMySqlService() {
     assert(activeProjects.length === 0, `Shared MySQL is marked stopped while project applications are running, indeterminate or desire a running state: ${activeProjects.join(', ')}`);
     const databaseRecords = await listSharedProjectDatabaseRecords();
     assert(databaseRecords.every((database) => database.status !== 'provisioning'), 'Shared MySQL is marked stopped while a project database is provisioning; operator review is required');
-    const runtimeId = record.runtimeId ?? await resolveRuntimeId(record);
+    const runtimeId = await resolveSharedMySqlRuntimeId(record);
     if (runtimeId && await inspectContainerState(runtimeId) === 'running') await runPodman(['stop', '--time', '10', runtimeId], 30_000);
     await writeRecord({ ...record, status: 'stopped', runtimeId: runtimeId ?? null, updatedAt: new Date().toISOString() });
     return { scanned: 1, recovered: 1, status: 'stopped' };

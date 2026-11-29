@@ -4,6 +4,7 @@ import {
   buildSharedMySqlCreateArgs,
   assertSharedProjectDatabaseDump,
   sharedMySqlBootRecoveryAction,
+  sharedMySqlEntrypointRecoveryAction,
   sharedProjectDatabaseIdentity,
   sharedProjectDatabaseProvisionSql,
   sharedProjectDatabaseRevokeSql,
@@ -139,6 +140,55 @@ describe('shared project MySQL service contract', () => {
     expect(() => validateSharedMySqlInspection({ ...base, HostConfig: { ...base.HostConfig, NetworkMode: 'bridge' } })).toThrow('must not have a network interface');
     expect(() => validateSharedMySqlInspection({ ...base, Config: { ...base.Config, Env: [] } })).toThrow('entrypoint options do not enforce');
     expect(() => validateSharedMySqlInspection({ ...base, Config: { ...base.Config, Cmd: ['mysqld', '--skip-networking'] } })).toThrow('entrypoint options do not enforce');
+  });
+
+  it('recognizes only a safely identified legacy entrypoint container for controlled replacement', () => {
+    const base = {
+      Id: 'a'.repeat(64),
+      Config: {
+        Image: SHARED_MYSQL_SERVICE.image,
+        Cmd: ['mysqld'],
+        Env: ['MYSQL_OPTIONS=--skip-networking --socket=' + SHARED_MYSQL_SERVICE.socketPath + ' --skip-name-resolve --local-infile=0 --max-connections=180'],
+        Labels: {
+          'io.cr8or.vps-mcp.type': 'shared-service',
+          'io.cr8or.vps-mcp.repository': 'vps-shared-services',
+          'io.cr8or.vps-mcp.service': SHARED_MYSQL_SERVICE.id,
+          'io.cr8or.vps-mcp.workload': SHARED_MYSQL_SERVICE.workloadId,
+        },
+      },
+      HostConfig: {
+        NetworkMode: 'none', ReadonlyRootfs: true, Privileged: false,
+        SecurityOpt: ['no-new-privileges'], CapAdd: [], CapDrop: ['ALL'], RestartPolicy: { Name: 'no' },
+      },
+      Mounts: [
+        { Type: 'bind', Source: SHARED_MYSQL_SERVICE.hostDataRoot, Destination: '/var/lib/mysql', RW: true },
+        { Type: 'bind', Source: SHARED_MYSQL_SERVICE.hostSocketRoot, Destination: '/run/shared-mysql', RW: true },
+        { Type: 'bind', Source: SHARED_MYSQL_SERVICE.hostSecretsRoot + '/mysql-root-password', Destination: '/run/secrets/mysql-root-password', RW: false },
+        { Type: 'bind', Source: SHARED_MYSQL_SERVICE.hostSecretsRoot + '/mysql-root.cnf', Destination: '/run/secrets/mysql-root.cnf', RW: false },
+      ],
+      State: { Status: 'running' },
+    };
+    const legacy = {
+      ...base,
+      Config: {
+        ...base.Config,
+        Cmd: ['mysqld', '--skip-networking', '--socket=' + SHARED_MYSQL_SERVICE.socketPath],
+        Env: [],
+      },
+    };
+    expect(() => validateSharedMySqlInspection(legacy)).toThrow('entrypoint options do not enforce');
+    expect(validateSharedMySqlInspection(legacy, {}, { allowLegacyEntrypoint: true }).entrypointOptionsValid).toBe(false);
+    expect(() => validateSharedMySqlInspection({
+      ...legacy,
+      Config: { ...legacy.Config, Cmd: ['sh', '-c', 'mysqld'] },
+    }, {}, { allowLegacyEntrypoint: true })).toThrow('entrypoint options do not enforce');
+  });
+
+  it('replaces an invalid legacy entrypoint only when no project service is actively consuming MySQL', () => {
+    expect(sharedMySqlEntrypointRecoveryAction({ entrypointOptionsValid: true })).toBe('keep');
+    expect(sharedMySqlEntrypointRecoveryAction({ entrypointOptionsValid: false, activeProjectConsumers: 0 })).toBe('replace');
+    expect(sharedMySqlEntrypointRecoveryAction({ entrypointOptionsValid: false, activeProjectConsumers: 1 })).toBe('operator-review');
+    expect(() => sharedMySqlEntrypointRecoveryAction({ entrypointOptionsValid: false, activeProjectConsumers: -1 })).toThrow('consumer count is invalid');
   });
 
   it('keeps shared service recovery separate from project lifecycle', () => {
