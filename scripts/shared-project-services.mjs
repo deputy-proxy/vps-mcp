@@ -178,9 +178,9 @@ export function validateSharedMySqlInspection(value, expected = {}) {
       'Shared MySQL bind mount does not match its approved source and access mode');
   }
   assert(binds.length === required.length, 'Shared MySQL contains an unexpected bind mount');
-  const command = item.Config?.Cmd ?? [];
-  assert(command.includes('--skip-networking') && command.includes('--socket=' + SHARED_MYSQL_SERVICE.socketPath),
-    'Shared MySQL must accept local Unix-socket connections only');
+  assert(mysqlOptions.includes('--skip-networking')
+    && mysqlOptions.includes('--socket=' + SHARED_MYSQL_SERVICE.socketPath),
+  'Shared MySQL must accept local Unix-socket connections only');
   return { serviceId: SHARED_MYSQL_SERVICE.id, workloadId: SHARED_MYSQL_SERVICE.workloadId, runtimeId: item.Id, state: item.State?.Status ?? 'unknown' };
 }
 
