@@ -7,6 +7,7 @@ const scriptPath=fileURLToPath(new URL('./install-vps-sandbox-egress.sh',import.
 const source=readFileSync(scriptPath,'utf8');
 const firewall=source.match(/cat > \/etc\/vps-sandbox\/egress\/egress\.nft <<'NFT'\n([\s\S]*?)\nNFT/);
 const squid=source.match(/cat > \/etc\/vps-sandbox\/egress\/squid\.conf <<'SQUID'\n([\s\S]*?)\nSQUID/);
+const domains=source.match(/cat > \/etc\/vps-sandbox\/egress\/allowed-domains\.txt <<'DOMAINS'\n([\s\S]*?)\nDOMAINS/);
 
 describe('VPS restricted egress firewall installer',()=>{
  it('is valid Bash syntax',()=>{
@@ -29,5 +30,12 @@ describe('VPS restricted egress firewall installer',()=>{
   expect(config).toContain('negative_dns_ttl 10 seconds');
   expect(config.indexOf('http_access deny private_dst')).toBeGreaterThanOrEqual(0);
   expect(config.indexOf('http_access deny private_dst')).toBeLessThan(config.indexOf('http_access allow localhost allowed_domains'));
+ });
+ it('allows the Docker Hardened Images registry by exact hostname only',()=>{
+  expect(domains).not.toBeNull();
+  const entries=domains[1].split(/\r?\n/);
+  expect(entries).toContain('^dhi\\.io$');
+  expect(entries).not.toContain('^.*\\.dhi\\.io$');
+  expect(entries).not.toContain('.*dhi\\.io');
  });
 });
