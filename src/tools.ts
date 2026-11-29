@@ -466,7 +466,7 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("project-environment.register", {
     title: "Register persistent project environment",
-    description: "Create an idempotent durable metadata record for a registered repository and reserve the aggregate resource vector for the application plus selected dependencies. Required dependencies are enabled by default; optional dependencies such as Redis can be explicitly enabled during registration. The selection is immutable after registration. An existing idle environment can change profile version only with an explicit version and complete resource vector, and only when no workloads are registered. This does not provision or start containers; provisioning remains gated pending an approved deployable profile with a pinned runtime image digest.",
+    description: "Create an idempotent durable metadata record for a registered repository and reserve the aggregate resource vector for the application plus selected dependencies. Required dependencies are enabled by default; optional dependencies such as Redis can be explicitly enabled during registration. The selection is immutable after registration. An existing idle environment can change profile version or switch to another repository-allowed profile only with an explicit version and complete resource vector and only when no workloads are registered. This changes metadata and reservations only; it does not provision or start containers.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       repositoryId: z.string().min(2).max(200),

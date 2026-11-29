@@ -1,5 +1,18 @@
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { APPROVED_PROJECT_DEPENDENCY_IMAGES, APPROVED_PROJECT_SERVICE_IMAGES, DEPENDENCIES, buildProjectDependencyCreateArgs, dependencyHealthCommand, dependencyStagingPaths, projectDependencyWorkloadId, validateProjectDependencyDeclaration, validateProjectDependencyInspection } from './project-dependency.mjs';
+import {
+  APPROVED_PROJECT_DEPENDENCY_IMAGES,
+  APPROVED_PROJECT_SERVICE_IMAGES,
+  DEPENDENCIES,
+  PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE,
+  buildProjectDependencyCreateArgs,
+  dependencyHealthCommand,
+  dependencyStagingPaths,
+  projectDependencyWorkloadId,
+  selectProjectDependencyAcceptanceProjects,
+  validateProjectDependencyDeclaration,
+  validateProjectDependencyInspection,
+} from './project-dependency.mjs';
 import { projectPodName } from './project-pod.mjs';
 
 const repositoryId = 'deputy-proxy-vps-mcp-01d9433d21';
@@ -114,5 +127,79 @@ describe('project dependency runtime contract', () => {
     expect(() => validateProjectDependencyInspection({ ...valid, HostConfig: { ...valid.HostConfig, ReadonlyRootfs: false } }, expected)).toThrow('read-only');
     expect(() => validateProjectDependencyInspection({ ...valid, Config: { ...valid.Config, User: '0:0' } }, expected)).toThrow('non-root image user');
     expect(() => validateProjectDependencyInspection({ ...valid, Mounts: [...valid.Mounts, { Type: 'bind', Source: '/etc/shadow', Destination: '/run/shadow', RW: false }] }, expected)).toThrow('unexpected host bind mount');
+  });
+});
+
+
+describe('two-repository dependency acceptance selection', () => {
+  const [repositoryA, repositoryB] = PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.repositoryIds;
+  const project = (repositoryId, overrides = {}) => ({
+    workloadType: 'project-service',
+    profileId: PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.profileId,
+    profileVersion: PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.profileVersion,
+    repositoryId,
+    environmentId: 'environment-' + repositoryId,
+    runtimeId: 'runtime-' + repositoryId,
+    status: 'running',
+    ...overrides,
+  });
+
+  it('selects exactly the two allowlisted running acceptance projects', () => {
+    const result = selectProjectDependencyAcceptanceProjects([
+      project(repositoryB),
+      project('untrusted-repository'),
+      project(repositoryA),
+    ]);
+    expect(result.projects.map((item) => item.repositoryId)).toEqual([repositoryA, repositoryB]);
+    expect(result.unauthorizedRepositoryIds).toEqual(['untrusted-repository']);
+    expect(result.missingRepositoryIds).toEqual([]);
+  });
+
+  it('reports missing environments instead of treating unrelated Laravel v4 projects as acceptance fixtures', () => {
+    const result = selectProjectDependencyAcceptanceProjects([{
+      ...project(repositoryA),
+      profileId: 'laravel-php',
+      profileVersion: 4,
+    }]);
+    expect(result.projects).toEqual([]);
+    expect(result.missingRepositoryIds).toEqual([repositoryA, repositoryB]);
+  });
+
+  it('rejects any non-allowlisted repository using the acceptance profile', () => {
+    const result = selectProjectDependencyAcceptanceProjects([
+      project(repositoryA),
+      project(repositoryB),
+      project('deputy-proxy-toti-invatam-org-44fadec4d6'),
+    ]);
+    expect(result.unauthorizedRepositoryIds).toEqual(['deputy-proxy-toti-invatam-org-44fadec4d6']);
+  });
+
+  it('rejects duplicate active project-service identities for an allowlisted repository', () => {
+    const result = selectProjectDependencyAcceptanceProjects([
+      project(repositoryA),
+      project(repositoryA, { runtimeId: 'second-runtime' }),
+      project(repositoryB),
+    ]);
+    expect(result.duplicateRepositoryIds).toEqual([repositoryA]);
+  });
+
+  it('ignores removed historical acceptance workloads', () => {
+    const result = selectProjectDependencyAcceptanceProjects([
+      project(repositoryA, { status: 'removed' }),
+      project(repositoryB),
+    ]);
+    expect(result.unauthorizedRepositoryIds).toEqual([]);
+    expect(result.missingRepositoryIds).toEqual([repositoryA]);
+  });
+});
+
+
+describe('rootless runtime dependency acceptance ordering', () => {
+  it('checks the task network namespace before removing the task acceptance container', () => {
+    const source = fs.readFileSync(new URL('./rootless-runtime-acceptance.mjs', import.meta.url), 'utf8');
+    const dependencyCheck = source.indexOf('projectDependencyAcceptance(name);');
+    const containerRemoval = source.indexOf("run(['rm', '--force', name]);");
+    expect(dependencyCheck).toBeGreaterThanOrEqual(0);
+    expect(containerRemoval).toBeGreaterThan(dependencyCheck);
   });
 });
