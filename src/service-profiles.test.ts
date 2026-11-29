@@ -91,7 +91,7 @@ it("exposes a MySQL-only dependency acceptance profile restricted to exactly the
       version: "8.4.13",
       required: true,
       imageDigest: "dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1",
-      resources: { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 },
+      resources: { cpuMilli: 500, memoryMiB: 768, pids: 128, diskMiB: 10240 },
       credentialMode: "mounted-secret-file",
       isolation: "project-private-network-and-instance",
       restartPolicy: "no",
@@ -101,7 +101,7 @@ it("exposes a MySQL-only dependency acceptance profile restricted to exactly the
     deployment: { migrations: "disabled", migrationCommand: [], buildCommands: [], seeders: { enabled: false, allowlist: [] } },
   });
   expect(serviceProfileReservationResources(profile!, ["mysql"])).toEqual({
-    cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 4096,
+    cpuMilli: 750, memoryMiB: 1280, pids: 192, diskMiB: 12288,
   });
   expect(() => assertServiceProfileDeployable(profile!)).not.toThrow();
   expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-vps-mcp-isolation-a-947747feeb")).not.toThrow();

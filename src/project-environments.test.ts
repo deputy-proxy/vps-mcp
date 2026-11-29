@@ -165,7 +165,7 @@ it("allows an explicit profile change only for an idle allowlisted acceptance re
       profileId: "laravel-php",
       profileVersion: 4,
     });
-    const resources = { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 4096 };
+    const resources = { cpuMilli: 750, memoryMiB: 1280, pids: 192, diskMiB: 12288 };
     await expect(registerProjectEnvironment({
       repositoryId: state.repository.id,
       profileId: "project-dependency-acceptance",
@@ -219,7 +219,7 @@ it("rejects an acceptance profile change while an application workload is regist
       repositoryId: state.repository.id,
       profileId: "project-dependency-acceptance",
       profileVersion: 1,
-      resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 4096 },
+      resources: { cpuMilli: 750, memoryMiB: 1280, pids: 192, diskMiB: 12288 },
     })).rejects.toThrow("different profile or resource reservation");
   } finally {
     state.repository = previousRepository;

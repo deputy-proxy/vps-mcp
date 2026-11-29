@@ -196,8 +196,9 @@ PROFILES.push({
 
 // A narrowly scoped two-repository profile exercises the real MySQL dependency
 // lifecycle without promoting laravel-php@4 or enabling AGPL-licensed Redis.
-// The deliberately small resource vector permits two concurrent acceptance
-// environments within the current development VPS reservation budget.
+// The app container uses a reduced vector; MySQL retains the CI-validated
+// 500m CPU / 768 MiB / 128 PID / 10 GiB dependency limits. The aggregate
+// reservation still permits both environments plus the acceptance probe.
 PROFILES.push({
   id: "project-dependency-acceptance",
   version: 1,
@@ -221,7 +222,7 @@ PROFILES.push({
     version: "8.4.13",
     required: true,
     imageDigest: "dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1",
-    resources: { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 },
+    resources: { cpuMilli: 500, memoryMiB: 768, pids: 128, diskMiB: 10240 },
     credentialMode: "mounted-secret-file",
     isolation: "project-private-network-and-instance",
     restartPolicy: "no",
