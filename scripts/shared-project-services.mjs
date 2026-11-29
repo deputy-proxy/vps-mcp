@@ -156,7 +156,7 @@ export function validateSharedMySqlInspection(value, expected = {}) {
   assert(item.HostConfig?.RestartPolicy?.Name === 'no', 'Shared MySQL restart policy must be controlled by ordered service recovery');
   const serverCommand = item.Config?.Cmd ?? [];
   const mysqlOptionsEntry = (item.Config?.Env ?? []).find((entry) => entry.startsWith('MYSQL_OPTIONS='));
-  const mysqlOptions = mysqlOptionsEntry ? mysqlOptionsEntry.slice('MYSQL_OPTIONS='.length).split(/\\s+/).filter(Boolean) : [];
+  const mysqlOptions = mysqlOptionsEntry ? mysqlOptionsEntry.slice('MYSQL_OPTIONS='.length).split(/\s+/).filter(Boolean) : [];
   assert(serverCommand.length === 1 && serverCommand[0] === 'mysqld'
     && mysqlOptions.includes('--skip-networking')
     && mysqlOptions.includes('--socket=' + SHARED_MYSQL_SERVICE.socketPath)
