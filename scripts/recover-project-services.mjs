@@ -29,8 +29,9 @@ async function request(operation, timeoutMs) {
   });
 }
 
+const sharedMysql = await request('shared-mysql.recover', 210_000);
 const projectServices = await request('project-service.recover', 210_000);
 const projectDependencies = await request('project-dependency.recover', 60_000);
-const response = { projectServices, projectDependencies };
+const response = { sharedMysql, projectServices, projectDependencies };
 process.stdout.write(JSON.stringify(response) + '\n');
-if (projectServices.operatorReview > 0 || projectDependencies.operatorReview > 0) process.exitCode = 1;
+if (sharedMysql.operatorReview > 0 || projectServices.operatorReview > 0 || projectDependencies.operatorReview > 0) process.exitCode = 1;
