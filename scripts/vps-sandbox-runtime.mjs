@@ -2234,7 +2234,7 @@ async function provisionSharedMySqlProject(request) {
     await runPodmanWithInput(['exec', '-i', service.workload.runtimeId, 'mysql', '--defaults-extra-file=/run/secrets/mysql-root.cnf'], sql, 60_000, 16_384);
     const quotaInfo = await applySharedMysqlProjectQuota(repositoryId, SHARED_MYSQL_SERVICE.projectDatabaseQuotaMiB);
     record.quotaEnforced = true;
-    record.quotaInfo = { projectId: quotaInfo.projectId, mountpoint: quotaInfo.mountpoint, filesystem: quotaInfo.filesystem, enforcement: quotaInfo.enforcement };
+    record.quotaInfo = { projectId: quotaInfo.projectId, diskMiB: quotaInfo.diskMiB, mountpoint: quotaInfo.mountpoint, filesystem: quotaInfo.filesystem, enforcement: quotaInfo.enforcement };
   } catch (error) {
     await runPodmanWithInput(['exec', '-i', service.workload.runtimeId, 'mysql', '--defaults-extra-file=/run/secrets/mysql-root.cnf'], sharedProjectDatabaseRevokeSql(repositoryId), 30_000, 4096).catch(() => {});
     await writeSharedProjectDatabaseRecord({ ...record, status: 'revoked', quotaEnforced: false, quotaInfo: null, updatedAt: new Date().toISOString() }).catch(() => {});
