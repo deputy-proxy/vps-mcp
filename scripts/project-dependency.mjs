@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { projectPodName, buildProjectPodMemberArgs } from './project-pod.mjs';
+import { SHARED_MYSQL_SERVICE } from './shared-project-services.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REPOSITORY_ID = /^[a-z0-9][a-z0-9._-]{1,199}$/i;
@@ -10,7 +11,7 @@ export const APPROVED_PROJECT_SERVICE_IMAGES = Object.freeze([
 ]);
 export const PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE = Object.freeze({
   profileId: "project-dependency-acceptance",
-  profileVersion: 1,
+  profileVersion: 2,
   repositoryIds: Object.freeze([
     "deputy-proxy-vps-mcp-isolation-a-947747feeb",
     "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
@@ -44,6 +45,9 @@ export const DEPENDENCIES = Object.freeze({
   mysql: { target: '/var/lib/mysql', secretFiles: ['mysql-root-password', 'mysql-root.cnf'], hostSecretFiles: ['initialize.sql'], command: ['mysqld'], port: 3306 },
   redis: { target: '/data', secretFiles: ['redis-users.acl', 'redis.conf'], hostSecretFiles: ['redis-app-password'], command: ['redis-server', '/run/secrets/redis.conf'], port: 6379 },
 });
+export const PROJECT_DEPENDENCY_RESOURCES = Object.freeze({
+  redis: Object.freeze({ cpuMilli: 200, memoryMiB: 256, pids: 64, diskMiB: 1024 }),
+});
 
 function assert(condition, message) { if (!condition) throw new Error(message); }
 function validateResources(resources) {
@@ -61,6 +65,12 @@ export function projectDependencyWorkloadId(environmentId, dependency) {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
+export function assertProjectDependencyContainerCreationAllowed(dependency) {
+  if (dependency === 'mysql') throw new Error('Per-project MySQL dependency containers are deprecated; use the centrally managed shared MySQL service');
+  assert(dependency === 'redis', 'Unsupported project dependency container');
+  return true;
+}
+
 export function validateProjectDependencyDeclaration(parent, request) {
   assert(parent?.workloadType === 'project-service' && parent.id === request.environmentId
     && parent.environmentId === request.environmentId && parent.repositoryId === request.repositoryId
@@ -68,10 +78,17 @@ export function validateProjectDependencyDeclaration(parent, request) {
   assert(Array.isArray(parent.dependencies), 'Project-service record is missing its dependency manifest');
   const declared = parent.dependencies.find((item) => item.name === request.dependency);
   assert(declared && declared.image === request.image, 'Project dependency image is not declared by the registered service profile');
-  for (const key of ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB']) {
-    assert(declared.resources?.[key] === request.resources?.[key], `Project dependency ${key} does not match the registered service profile`);
-    assert(parent.reservationResources?.[key] === request.reservationResources?.[key], `Project dependency aggregate ${key} does not match the registered service profile`);
+  if (request.dependency === 'mysql') {
+    assert(declared.scope === 'shared' && declared.serviceId === SHARED_MYSQL_SERVICE.id && declared.workloadId === undefined
+      && declared.credentialMode === 'project-database-user' && declared.isolation === 'shared-service-unix-socket',
+    'MySQL must reference the centrally managed shared service, not a per-project dependency workload');
+    for (const key of ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB']) assert(declared.resources?.[key] === 0 && request.resources?.[key] === 0,
+      `Shared MySQL ${key} must not be charged to an individual project`);
+  } else {
+    assert(request.dependency === 'redis' && declared.scope === 'project', 'Only project-scoped Redis may use dependency containers');
+    for (const key of ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB']) assert(declared.resources?.[key] === request.resources?.[key], `Project dependency ${key} does not match the registered service profile`);
   }
+  for (const key of ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB']) assert(parent.reservationResources?.[key] === request.reservationResources?.[key], `Project dependency aggregate ${key} does not match the registered service profile`);
   return true;
 }
 
@@ -95,6 +112,7 @@ export function buildProjectDependencyCreateArgs(input) {
   assert(REPOSITORY_ID.test(repositoryId), 'Invalid project dependency repository identity');
   assert(UUID.test(environmentId), 'Invalid project dependency environment identity');
   assert(Object.hasOwn(DEPENDENCIES, dependency), 'Unsupported project dependency');
+  assertProjectDependencyContainerCreationAllowed(dependency);
   assert(IMAGE.test(image), 'Dependency image must be pinned by an immutable sha256 digest');
   validateResources(resources);
   validateResources(reservationResources);
