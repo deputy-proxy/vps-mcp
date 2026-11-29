@@ -59,11 +59,19 @@ describe('shared project MySQL service contract', () => {
     expect(args).toContain('--cgroup-parent=vps-sandbox-workloads.slice');
     expect(args).toContain('--read-only');
     expect(args).toContain('--cap-drop=ALL');
-    expect(args).toContain('--skip-networking');
-    expect(args).toContain('--skip-name-resolve');
-    expect(args).toContain('--local-infile=0');
-    expect(args).toContain('--max-connections=180');
-    expect(args).toContain('--socket=' + SHARED_MYSQL_SERVICE.socketPath);
+    const mysqlOptions = args[args.indexOf('MYSQL_OPTIONS=' + [
+      '--skip-networking',
+      '--socket=' + SHARED_MYSQL_SERVICE.socketPath,
+      '--pid-file=/run/mysqld/mysqld.pid',
+      '--innodb-file-per-table=ON',
+      '--max-connections=180',
+      '--innodb-buffer-pool-size=512M',
+      '--skip-log-bin',
+      '--skip-name-resolve',
+      '--local-infile=0',
+    ].join(' '))];
+    expect(mysqlOptions).toBeDefined();
+    expect(args.slice(args.indexOf(SHARED_MYSQL_SERVICE.image) + 1)).toEqual(['mysqld']);
     expect(args).not.toContain('--publish');
     expect(args.join(' ')).toContain('MYSQL_ROOT_PASSWORD_FILE=/run/secrets/mysql-root-password');
   });
@@ -73,7 +81,8 @@ describe('shared project MySQL service contract', () => {
       Id: 'a'.repeat(64),
       Config: {
         Image: SHARED_MYSQL_SERVICE.image,
-        Cmd: ['mysqld', '--skip-networking', '--skip-name-resolve', '--local-infile=0', '--max-connections=180', '--socket=' + SHARED_MYSQL_SERVICE.socketPath],
+        Cmd: ['mysqld'],
+        Env: ['MYSQL_OPTIONS=--skip-networking --socket=' + SHARED_MYSQL_SERVICE.socketPath + ' --skip-name-resolve --local-infile=0 --max-connections=180'],
         Labels: {
           'io.cr8or.vps-mcp.type': 'shared-service',
           'io.cr8or.vps-mcp.repository': 'vps-shared-services',
@@ -128,7 +137,8 @@ describe('shared project MySQL service contract', () => {
     };
     expect(() => validateSharedMySqlInspection(capabilityAdded)).toThrow('container security contract');
     expect(() => validateSharedMySqlInspection({ ...base, HostConfig: { ...base.HostConfig, NetworkMode: 'bridge' } })).toThrow('must not have a network interface');
-    expect(() => validateSharedMySqlInspection({ ...base, Config: { ...base.Config, Cmd: ['mysqld'] } })).toThrow('server network, local-file and connection hardening flags are invalid');
+    expect(() => validateSharedMySqlInspection({ ...base, Config: { ...base.Config, Env: [] } })).toThrow('entrypoint options do not enforce');
+    expect(() => validateSharedMySqlInspection({ ...base, Config: { ...base.Config, Cmd: ['mysqld', '--skip-networking'] } })).toThrow('entrypoint options do not enforce');
   });
 
   it('keeps shared service recovery separate from project lifecycle', () => {
