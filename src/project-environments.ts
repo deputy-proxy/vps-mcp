@@ -231,6 +231,7 @@ export async function registerProjectEnvironment(input: {
   profileVersion?: number;
   enabledDependencies?: Array<"mysql" | "redis">;
   resources?: Partial<ProjectEnvironment["resources"]>;
+  profileChangeReason?: string;
 }) {
   assertRepositoryId(input.repositoryId);
   const profileVersion = input.profileVersion ?? 1;
@@ -285,11 +286,15 @@ export async function registerProjectEnvironment(input: {
       if (profileChanged) {
         const completeExplicitResources = input.resources !== undefined
           && ["cpuMilli", "memoryMiB", "pids", "diskMiB"].every((key) => Number.isInteger(input.resources?.[key as keyof typeof input.resources]));
-        const explicitIdleProfileUpgrade = existing.profileId === input.profileId && input.profileVersion !== undefined
+        const explicitProfileIdChange = existing.profileId !== input.profileId
+          && typeof input.profileChangeReason === "string" && input.profileChangeReason.trim().length >= 8;
+        const explicitIdleProfileUpgrade = input.profileVersion !== undefined
+          && (existing.profileId === input.profileId || explicitProfileIdChange)
           && completeExplicitResources && existing.workloadIds.length === 0
           && ["provisioned", "stopped"].includes(existing.desiredState)
           && existing.observedState !== "deprovisioning" && existing.observedState !== "deprovisioned";
         if (!explicitIdleProfileUpgrade) throw new Error("Project environment already exists with a different profile or resource reservation");
+        existing.profileId = input.profileId;
         existing.profileVersion = profileVersion;
         existing.enabledDependencies = selectedForExisting;
         existing.resources = existingResources;

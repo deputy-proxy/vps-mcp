@@ -13,7 +13,7 @@ beforeAll(async () => {
 
 it("lists the Laravel profile as definition-only with a bounded resource plan", () => {
   const result = listServiceProfiles();
-  expect(result.count).toBe(5);
+  expect(result.count).toBe(6);
   expect(result.profiles[0]).toMatchObject({
     id: "laravel-php",
     version: 1,
@@ -54,22 +54,60 @@ it("documents and validates the intentional storage-then-logs nested mount", () 
   expect(() => assertServiceProfileDeployable(invalid)).toThrow("unsupported nested mount");
 });
 
-it("exposes only the repository-restricted PHP-FPM acceptance profile as deployable", () => {
+it("keeps the PHP-FPM acceptance profile restricted to its original disposable repository", () => {
   const result = listServiceProfiles({ includeDefinitionOnly: false });
-  expect(result.count).toBe(1);
-  expect(result.profiles[0]).toMatchObject({
+  const profile = result.profiles.find((item) => item.id === "project-service-acceptance");
+  expect(profile).toMatchObject({
     id: "project-service-acceptance",
     version: 1,
     readiness: "deployable",
     acceptanceRepositoryId: "deputy-proxy-toti-invatam-org-44fadec4d6",
-    runtime: { imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:10a7f5152d0bea6be3bde3ea3c6697154f20245128372833629a6d547e298b72", user: "non-root" },
     dependencies: [],
     resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 },
+  });
+  expect(() => assertServiceProfileDeployable(profile!)).not.toThrow();
+  expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-vps-mcp-01d9433d21")).toThrow("restricted to its disposable acceptance repository");
+  expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-toti-invatam-org-44fadec4d6")).not.toThrow();
+});
+
+it("exposes a MySQL-only dependency acceptance profile restricted to exactly the two disposable repositories", () => {
+  const result = listServiceProfiles({ includeDefinitionOnly: false });
+  expect(result.count).toBe(2);
+  const profile = result.profiles.find((item) => item.id === "project-dependency-acceptance");
+  expect(profile).toMatchObject({
+    id: "project-dependency-acceptance",
+    version: 1,
+    readiness: "deployable",
+    acceptanceRepositoryIds: [
+      "deputy-proxy-vps-mcp-isolation-a-947747feeb",
+      "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
+    ],
+    runtime: {
+      imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:10a7f5152d0bea6be3bde3ea3c6697154f20245128372833629a6d547e298b72",
+      user: "non-root",
+    },
+    dependencies: [{
+      name: "mysql",
+      version: "8.4.13",
+      required: true,
+      imageDigest: "dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1",
+      resources: { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 },
+      credentialMode: "mounted-secret-file",
+      isolation: "project-private-network-and-instance",
+      restartPolicy: "no",
+    }],
+    resources: { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 },
+    restartPolicy: "no",
     deployment: { migrations: "disabled", migrationCommand: [], buildCommands: [], seeders: { enabled: false, allowlist: [] } },
   });
-  expect(() => assertServiceProfileDeployable(result.profiles[0]!)).not.toThrow();
-  expect(() => assertServiceProfileRepositoryAllowed(result.profiles[0]!, "deputy-proxy-vps-mcp-01d9433d21")).toThrow("restricted to its disposable acceptance repository");
-  expect(() => assertServiceProfileRepositoryAllowed(result.profiles[0]!, "deputy-proxy-toti-invatam-org-44fadec4d6")).not.toThrow();
+  expect(serviceProfileReservationResources(profile!, ["mysql"])).toEqual({
+    cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 4096,
+  });
+  expect(() => assertServiceProfileDeployable(profile!)).not.toThrow();
+  expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-vps-mcp-isolation-a-947747feeb")).not.toThrow();
+  expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0")).not.toThrow();
+  expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-toti-invatam-org-44fadec4d6")).toThrow("restricted to its disposable acceptance repositories");
+  expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-vps-mcp-01d9433d21")).toThrow("restricted to its disposable acceptance repositories");
 });
 
 it("returns isolated profile copies so callers cannot mutate the catalog", () => {

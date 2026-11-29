@@ -151,6 +151,84 @@ it("allows an explicit versioned profile upgrade only while the environment is i
   }
 });
 
+it("allows an explicitly reasoned profile change only for an idle allowlisted acceptance repository", async () => {
+  const previousRepository = state.repository;
+  state.repository = {
+    id: "deputy-proxy-vps-mcp-isolation-a-947747feeb",
+    fullName: "deputy-proxy/vps-mcp-isolation-a",
+    status: "cloned",
+    persistentEnvironmentPaths: [],
+  };
+  try {
+    const first = await registerProjectEnvironment({
+      repositoryId: state.repository.id,
+      profileId: "laravel-php",
+      profileVersion: 4,
+    });
+    const resources = { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 4096 };
+    await expect(registerProjectEnvironment({
+      repositoryId: state.repository.id,
+      profileId: "project-dependency-acceptance",
+      profileVersion: 1,
+      resources,
+    })).rejects.toThrow("different profile or resource reservation");
+
+    const changed = await registerProjectEnvironment({
+      repositoryId: state.repository.id,
+      profileId: "project-dependency-acceptance",
+      profileVersion: 1,
+      profileChangeReason: "Issue 215 disposable acceptance setup",
+      resources,
+    });
+    expect(changed).toMatchObject({
+      created: false,
+      profileUpdated: true,
+      resourcesUpdated: true,
+      environment: {
+        id: first.environment.id,
+        profileId: "project-dependency-acceptance",
+        profileVersion: 1,
+        enabledDependencies: ["mysql"],
+        resources,
+        workloadIds: [],
+      },
+    });
+  } finally {
+    state.repository = previousRepository;
+  }
+});
+
+it("rejects an acceptance profile change while an application workload is registered", async () => {
+  const previousRepository = state.repository;
+  state.repository = {
+    id: "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
+    fullName: "deputy-proxy/vps-mcp-isolation-b",
+    status: "cloned",
+    persistentEnvironmentPaths: [],
+  };
+  try {
+    const { environment } = await registerProjectEnvironment({
+      repositoryId: state.repository.id,
+      profileId: "laravel-php",
+      profileVersion: 4,
+    });
+    await updateProjectEnvironment({
+      repositoryId: state.repository.id,
+      workloadIds: [environment.id],
+      workloadReleaseId: "234e5321-b4d7-4d4f-be92-ce56a984adaa",
+    });
+    await expect(registerProjectEnvironment({
+      repositoryId: state.repository.id,
+      profileId: "project-dependency-acceptance",
+      profileVersion: 1,
+      profileChangeReason: "Issue 215 disposable acceptance setup",
+      resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 4096 },
+    })).rejects.toThrow("different profile or resource reservation");
+  } finally {
+    state.repository = previousRepository;
+  }
+});
+
 it("rejects a profile upgrade while any project workload is registered", async () => {
   const previousRepository = state.repository;
   state.repository = {

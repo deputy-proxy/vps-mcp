@@ -3,7 +3,11 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, accessSync, constants, readdirSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { projectPodName, validateProjectPodInspection, validateProjectPodMemberInspection } from './project-pod.mjs';
-import { validateProjectDependencyInspection } from './project-dependency.mjs';
+import {
+  PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE,
+  selectProjectDependencyAcceptanceProjects,
+  validateProjectDependencyInspection,
+} from './project-dependency.mjs';
 
 const PODMAN = '/usr/bin/podman';
 const IMAGE = 'docker.io/library/alpine:3.21';
@@ -59,16 +63,23 @@ function accessDenied(path, mode) {
 }
 function projectDependencyAcceptance(taskContainerName) {
   const records = workloadRecords();
-  const projects = records.filter((record) => record.workloadType === 'project-service'
-    && record.profileId === 'laravel-php' && record.profileVersion === 4
-    && record.environmentId && record.status === 'running' && record.runtimeId)
-    .sort((left, right) => left.repositoryId.localeCompare(right.repositoryId));
-  if (projects.length < 2) {
-    skip('project-dependency-isolation', `requires two running Laravel v4 project environments; found ${projects.length}`);
+  const selection = selectProjectDependencyAcceptanceProjects(records);
+  add('project-dependency-acceptance-allowlist', selection.unauthorizedRepositoryIds.length === 0,
+    selection.unauthorizedRepositoryIds.length === 0
+      ? 'profile is restricted to ' + PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.repositoryIds.join(', ')
+      : 'unexpected repositories use the acceptance profile: ' + selection.unauthorizedRepositoryIds.join(', '));
+  if (selection.unauthorizedRepositoryIds.length > 0 || selection.duplicateRepositoryIds.length > 0) {
+    add('project-dependency-acceptance-identities', false,
+      'duplicate repository records: ' + (selection.duplicateRepositoryIds.join(', ') || 'none'));
+    return;
+  }
+  if (selection.missingRepositoryIds.length > 0) {
+    skip('project-dependency-isolation',
+      'requires both allowlisted running MySQL acceptance environments; missing ' + selection.missingRepositoryIds.join(', '));
     return;
   }
 
-  const [projectA, projectB] = projects;
+  const [projectA, projectB] = selection.projects;
   if (projectA.repositoryId === projectB.repositoryId || projectA.environmentId === projectB.environmentId) {
     add('distinct-project-identities', false, 'acceptance environments do not have distinct repository and environment identities');
     return;

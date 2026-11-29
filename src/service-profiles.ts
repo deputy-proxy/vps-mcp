@@ -23,6 +23,8 @@ export type ServiceProfile = {
   readiness: ServiceProfileReadiness;
   /** Restricts temporary acceptance profiles to one registered disposable repository. */
   acceptanceRepositoryId?: string;
+  /** Restricts disposable multi-repository acceptance profiles to an explicit allowlist. */
+  acceptanceRepositoryIds?: string[];
   runtime: { imageDigest: string | null; toolchain: Record<string, string>; user: "non-root" };
   processes: {
     web: { command: string[]; port: number; protocol: "tcp" };
@@ -192,6 +194,49 @@ PROFILES.push({
   backup: { includes: ["project-storage"], restoreRequiresIdentityMatch: true },
 });
 
+// A narrowly scoped two-repository profile exercises the real MySQL dependency
+// lifecycle without promoting laravel-php@4 or enabling AGPL-licensed Redis.
+// The deliberately small resource vector permits two concurrent acceptance
+// environments within the current development VPS reservation budget.
+PROFILES.push({
+  id: "project-dependency-acceptance",
+  version: 1,
+  displayName: "Project dependency acceptance (MySQL only)",
+  family: "php",
+  readiness: "deployable",
+  acceptanceRepositoryIds: [
+    "deputy-proxy-vps-mcp-isolation-a-947747feeb",
+    "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
+  ],
+  runtime: {
+    imageDigest: laravelPhpV4.runtime.imageDigest,
+    toolchain: { ...laravelPhpV4.runtime.toolchain },
+    user: "non-root",
+  },
+  processes: structuredClone(laravelPhpV4.processes),
+  healthChecks: structuredClone(laravelPhpV4.healthChecks),
+  mounts: structuredClone(laravelPhpV4.mounts),
+  dependencies: [{
+    name: "mysql",
+    version: "8.4.13",
+    required: true,
+    imageDigest: "dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1",
+    resources: { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 },
+    credentialMode: "mounted-secret-file",
+    isolation: "project-private-network-and-instance",
+    restartPolicy: "no",
+  }],
+  resources: { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 },
+  restartPolicy: "no",
+  deployment: {
+    buildCommands: [],
+    migrationCommand: [],
+    migrations: "disabled",
+    seeders: { enabled: false, allowlist: [] },
+  },
+  backup: { includes: ["project-database", "project-storage"], restoreRequiresIdentityMatch: true },
+});
+
 const lifecycleRoot = path.join(config.dataDir, "service-profiles");
 const lifecycleFile = path.join(lifecycleRoot, "lifecycle.json");
 
@@ -301,6 +346,9 @@ export function getServiceProfile(profileId: string, version = 1): ServiceProfil
 export function assertServiceProfileRepositoryAllowed(profile: ServiceProfile, repositoryId: string): void {
   if (profile.acceptanceRepositoryId && profile.acceptanceRepositoryId !== repositoryId) {
     throw new Error("Project service profile '" + profile.id + "' is restricted to its disposable acceptance repository");
+  }
+  if (profile.acceptanceRepositoryIds && !profile.acceptanceRepositoryIds.includes(repositoryId)) {
+    throw new Error("Project service profile '" + profile.id + "' is restricted to its disposable acceptance repositories");
   }
 }
 
