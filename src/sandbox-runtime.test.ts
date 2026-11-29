@@ -40,17 +40,17 @@ describe('sandbox runtime request contract', () => {
       operation: 'container.create', workloadId: id, workloadType: 'project-service' as 'task', repositoryId: 'repo', image, network: 'none', readOnlyRootfs: true,
     })).toThrow('reserved for task workloads');
     expect(() => validateSandboxRuntimeRequest({
-      operation: 'project-service.create', workloadId: id, environmentId: id, profileId: 'laravel-php', profileVersion: 4, dependencies: [], repositoryId: 'repo', releaseId: id, image,
-      resources: { cpuMilli: 500, memoryMiB: 512, pids: 64, diskMiB: 4096 }, reservationResources: { cpuMilli: 1200, memoryMiB: 2048, pids: 320, diskMiB: 21504 }, restartPolicy: 'unless-stopped',
+      operation: 'project-service.create', workloadId: id, environmentId: id, profileId: 'project-service-acceptance', profileVersion: 1, dependencies: [], repositoryId: 'repo', releaseId: id, image,
+      resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, reservationResources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, restartPolicy: 'no',
     })).not.toThrow();
     expect(() => validateSandboxRuntimeRequest({
-      operation: 'project-service.create', workloadId: id, environmentId: id, profileId: 'laravel-php', profileVersion: 4, dependencies: [], repositoryId: 'repo', releaseId: id, image,
-      resources: { cpuMilli: 1500, memoryMiB: 512, pids: 64, diskMiB: 4096 },
-      reservationResources: { cpuMilli: 1200, memoryMiB: 2048, pids: 320, diskMiB: 21504 }, restartPolicy: 'unless-stopped',
+      operation: 'project-service.create', workloadId: id, environmentId: id, profileId: 'project-service-acceptance', profileVersion: 1, dependencies: [], repositoryId: 'repo', releaseId: id, image,
+      resources: { cpuMilli: 1500, memoryMiB: 1024, pids: 128, diskMiB: 10240 },
+      reservationResources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, restartPolicy: 'no',
     })).toThrow('exceed the aggregate project reservation');
     expect(() => validateSandboxRuntimeRequest({
-      operation: 'project-service.create', workloadId: id, environmentId: id, profileId: 'laravel-php', profileVersion: 4, dependencies: [], repositoryId: 'repo', releaseId: id, image: 'alpine:latest',
-      resources: { cpuMilli: 500, memoryMiB: 512, pids: 64, diskMiB: 4096 }, reservationResources: { cpuMilli: 1200, memoryMiB: 2048, pids: 320, diskMiB: 21504 }, restartPolicy: 'unless-stopped',
+      operation: 'project-service.create', workloadId: id, environmentId: id, profileId: 'project-service-acceptance', profileVersion: 1, dependencies: [], repositoryId: 'repo', releaseId: id, image: 'alpine:latest',
+      resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, reservationResources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, restartPolicy: 'no',
     })).toThrow('sha256');
   });
 
@@ -81,27 +81,41 @@ describe('sandbox runtime request contract', () => {
     expect(() => validateSandboxRuntimeRequest({ operation: 'resource.reserve', repositoryId: 'repo-123', resources: { memoryMiB: 8192 } })).toThrow('memoryMiB');
   });
 
+  it('validates shared MySQL service and project database operations without workload IDs', () => {
+    for (const operation of ['shared-mysql.ensure', 'shared-mysql.inspect', 'shared-mysql.stop', 'shared-mysql.recover'] as const) {
+      expect(() => validateSandboxRuntimeRequest({ operation })).not.toThrow();
+    }
+    const repositoryId = 'deputy-proxy-vps-mcp-isolation-a-947747feeb';
+    expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.prepare', repositoryId, environmentId: id, redisEnabled: false })).not.toThrow();
+    expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.prepare', repositoryId, environmentId: id, redisEnabled: 'false' as unknown as boolean })).toThrow('redisEnabled');
+    expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.inspect', repositoryId, environmentId: id })).not.toThrow();
+    expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.revoke', repositoryId, environmentId: id })).not.toThrow();
+    expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.retire', repositoryId, environmentId: id, confirm: true })).not.toThrow();
+    expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.retire', repositoryId, environmentId: id, confirm: false as unknown as true })).toThrow('confirm=true');
+    expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.prepare', repositoryId: '../bad', environmentId: id, redisEnabled: false })).toThrow('repository ID');
+  });
+
   it('validates project dependency secret preparation without a workload ID', () => {
     expect(() => validateSandboxRuntimeRequest({
       operation: 'project-dependency.prepare-secrets',
       repositoryId: 'deputy-proxy-vps-mcp-isolation-a-947747feeb',
       environmentId: id,
-      mysqlEnabled: true,
-      redisEnabled: false,
+      mysqlEnabled: false,
+      redisEnabled: true,
     })).not.toThrow();
     expect(() => validateSandboxRuntimeRequest({
       operation: 'project-dependency.prepare-secrets',
       repositoryId: '../invalid',
       environmentId: id,
-      mysqlEnabled: true,
-      redisEnabled: false,
+      mysqlEnabled: false,
+      redisEnabled: true,
     })).toThrow('repository ID');
     expect(() => validateSandboxRuntimeRequest({
       operation: 'project-dependency.prepare-secrets',
       repositoryId: 'repo-123',
       environmentId: 'not-a-uuid',
-      mysqlEnabled: true,
-      redisEnabled: false,
+      mysqlEnabled: false,
+      redisEnabled: true,
     })).toThrow('environment ID');
     expect(() => validateSandboxRuntimeRequest({
       operation: 'project-dependency.prepare-secrets',
@@ -176,6 +190,35 @@ describe('sandbox runtime socket client', () => {
     await expect(requestSandboxRuntime<{ status: string }>({ operation: 'container.list' }, socketPath)).resolves.toEqual({ operation: 'container.list', status: 'ok' });
   });
 
+  it('routes shared MySQL lifecycle and per-project database operations through the runtime adapter', async () => {
+    socketPath = `/tmp/vps-runtime-shared-mysql-${process.pid}-${Date.now()}.sock`;
+    const operations: Array<Record<string, unknown>> = [];
+    server = net.createServer((socket) => {
+      sockets.push(socket);
+      let input = '';
+      socket.on('data', (chunk) => {
+        input += chunk.toString();
+        if (!input.includes('\n')) return;
+        const request = JSON.parse(input.trim()) as Record<string, unknown>;
+        operations.push(request);
+        socket.end(JSON.stringify({ result: { ok: true, status: 'ready' } }) + '\n');
+      });
+    });
+    await new Promise<void>((resolve) => server!.listen(socketPath, resolve));
+    const adapter = createSandboxRuntimeAdapter(socketPath);
+    await adapter.ensureSharedMysqlService();
+    await adapter.inspectSharedMysqlService();
+    await adapter.prepareSharedMysqlProject({ repositoryId: 'deputy-proxy-vps-mcp', environmentId: id, redisEnabled: true });
+    await adapter.inspectSharedMysqlProjectDatabase({ repositoryId: 'deputy-proxy-vps-mcp', environmentId: id });
+    await adapter.revokeSharedMysqlProjectDatabase({ repositoryId: 'deputy-proxy-vps-mcp', environmentId: id });
+    await adapter.retireSharedMysqlProjectDatabase({ repositoryId: 'deputy-proxy-vps-mcp', environmentId: id, confirm: true });
+    await adapter.stopSharedMysqlService();
+    expect(operations.map((item) => item.operation)).toEqual([
+      'shared-mysql.ensure', 'shared-mysql.inspect', 'shared-mysql.project.prepare',
+      'shared-mysql.project.inspect', 'shared-mysql.project.revoke', 'shared-mysql.project.retire', 'shared-mysql.stop',
+    ]);
+  });
+
   it('routes project dependency secret preparation without a workload ID', async () => {
     socketPath = `/tmp/vps-runtime-project-secrets-${process.pid}-${Date.now()}.sock`;
     const operations: Array<Record<string, unknown>> = [];
@@ -195,15 +238,15 @@ describe('sandbox runtime socket client', () => {
     await expect(adapter.prepareProjectDependencySecrets({
       repositoryId: 'deputy-proxy-vps-mcp',
       environmentId: id,
-      mysqlEnabled: true,
-      redisEnabled: false,
+      mysqlEnabled: false,
+      redisEnabled: true,
     })).resolves.toMatchObject({ ok: true, createdWithoutReturningValues: true });
     expect(operations).toEqual([{
       operation: 'project-dependency.prepare-secrets',
       repositoryId: 'deputy-proxy-vps-mcp',
       environmentId: id,
-      mysqlEnabled: true,
-      redisEnabled: false,
+      mysqlEnabled: false,
+      redisEnabled: true,
     }]);
   });
 
@@ -225,15 +268,15 @@ describe('sandbox runtime socket client', () => {
     const result = await adapter.createProjectServiceWorkload({
       workloadId: id,
       environmentId: id,
-      profileId: 'laravel-php',
-      profileVersion: 4,
+      profileId: 'project-service-acceptance',
+      profileVersion: 1,
       dependencies: [],
       repositoryId: 'deputy-proxy-vps-mcp',
       releaseId: id,
       image,
-      resources: { cpuMilli: 500, memoryMiB: 512, pids: 64, diskMiB: 4096 },
-      reservationResources: { cpuMilli: 1200, memoryMiB: 2048, pids: 320, diskMiB: 21504 },
-      restartPolicy: 'unless-stopped',
+      resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 },
+      reservationResources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 },
+      restartPolicy: 'no',
       command: ['--nodaemonize'],
     });
     expect(result).toMatchObject({ operation: 'project-service.create', workloadId: id, repositoryId: 'deputy-proxy-vps-mcp' });
@@ -256,7 +299,7 @@ describe('sandbox runtime socket client', () => {
     await new Promise<void>((resolve) => server!.listen(socketPath, resolve));
     const adapter = createSandboxRuntimeAdapter(socketPath);
     await adapter.pullImage(image);
-    await adapter.createProjectServiceWorkload({ workloadId: id, environmentId: id, profileId: 'laravel-php', profileVersion: 4, dependencies: [], repositoryId: 'deputy-proxy-vps-mcp', releaseId: id, image, resources: { cpuMilli: 500, memoryMiB: 512, pids: 64, diskMiB: 4096 }, reservationResources: { cpuMilli: 1200, memoryMiB: 2048, pids: 320, diskMiB: 21504 }, restartPolicy: 'unless-stopped' });
+    await adapter.createProjectServiceWorkload({ workloadId: id, environmentId: id, profileId: 'project-service-acceptance', profileVersion: 1, dependencies: [], repositoryId: 'deputy-proxy-vps-mcp', releaseId: id, image, resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, reservationResources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, restartPolicy: 'no' });
     await adapter.inspectProjectServiceWorkload(id);
     await adapter.startProjectServiceWorkload(id);
     await adapter.stopProjectServiceWorkload(id);
@@ -265,7 +308,7 @@ describe('sandbox runtime socket client', () => {
     await adapter.releaseProjectResources('deputy-proxy-vps-mcp');
     expect(operations).toEqual([
       { operation: 'image.pull', image },
-      { operation: 'project-service.create', workloadId: id, environmentId: id, profileId: 'laravel-php', profileVersion: 4, dependencies: [], repositoryId: 'deputy-proxy-vps-mcp', releaseId: id, image, resources: { cpuMilli: 500, memoryMiB: 512, pids: 64, diskMiB: 4096 }, reservationResources: { cpuMilli: 1200, memoryMiB: 2048, pids: 320, diskMiB: 21504 }, restartPolicy: 'unless-stopped' },
+      { operation: 'project-service.create', workloadId: id, environmentId: id, profileId: 'project-service-acceptance', profileVersion: 1, dependencies: [], repositoryId: 'deputy-proxy-vps-mcp', releaseId: id, image, resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, reservationResources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, restartPolicy: 'no' },
       { operation: 'project-service.inspect', workloadId: id },
       { operation: 'project-service.start', workloadId: id },
       { operation: 'project-service.stop', workloadId: id },
