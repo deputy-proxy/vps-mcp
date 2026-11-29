@@ -54,4 +54,8 @@ Validated evidence:
 
 Laravel v4 reuses this exact runtime image digest because its PHP-FPM contract is unchanged from v3. The image already contains the Redis PHP extension (verified by the smoke test); the Redis server remains a separate optional dependency. No Redis service is pulled, started, or enabled by pinning this application image.
 
+## Disposable MySQL isolation acceptance
+
+The separate `project-dependency-acceptance@1` profile is a deployable test-only contract, not a promotion of `laravel-php@4`. It is restricted in code to the two disposable repositories `deputy-proxy/vps-mcp-isolation-a` and `deputy-proxy/vps-mcp-isolation-b`. It enables only the pinned MySQL 8.4.13 dependency; Redis remains disabled. The PHP-FPM app uses a reduced resource vector, while MySQL retains the CI-validated 500m CPU, 768 MiB memory, 128 PID and 10 GiB disk limits. The aggregate reservation is sized for two concurrent acceptance workloads plus the rootless acceptance probe. The rootless acceptance suite selects only these exact repository identities and fails closed if another repository uses the test profile.
+
 This validates the image artifact for further review, not administrator approval of the digest or the profile for live provisioning. The profile remains `definition-only` until a disposable registered repository demonstrates broker-staged release/storage/cache/log mounts, project quota enforcement, PHP-FPM health, lifecycle/reboot recovery, and safe deprovisioning. Database provisioning/isolation, release build/migration orchestration, backup/restore and rollback also remain separate gates. Do not enable the profile or provision a project service until those checks pass. Never deploy by tag.

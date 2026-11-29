@@ -8,6 +8,34 @@ const IMAGE = /^[a-z0-9][a-z0-9._/:+-]{0,180}@sha256:[a-f0-9]{64}$/i;
 export const APPROVED_PROJECT_SERVICE_IMAGES = Object.freeze([
   'ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:10a7f5152d0bea6be3bde3ea3c6697154f20245128372833629a6d547e298b72',
 ]);
+export const PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE = Object.freeze({
+  profileId: "project-dependency-acceptance",
+  profileVersion: 1,
+  repositoryIds: Object.freeze([
+    "deputy-proxy-vps-mcp-isolation-a-947747feeb",
+    "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
+  ]),
+});
+
+export function selectProjectDependencyAcceptanceProjects(records) {
+  const candidates = records.filter((record) => record.workloadType === "project-service"
+    && record.profileId === PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.profileId
+    && record.profileVersion === PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.profileVersion
+    && record.status !== "removed");
+  const allowed = new Set(PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.repositoryIds);
+  const unauthorizedRepositoryIds = [...new Set(candidates
+    .filter((record) => !allowed.has(record.repositoryId))
+    .map((record) => record.repositoryId))].sort();
+  const duplicateRepositoryIds = PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.repositoryIds.filter((repositoryId) =>
+    candidates.filter((record) => record.repositoryId === repositoryId).length > 1);
+  const projects = PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.repositoryIds.map((repositoryId) =>
+    candidates.find((record) => record.repositoryId === repositoryId
+      && record.status === "running" && record.environmentId && record.runtimeId) ?? null);
+  const missingRepositoryIds = PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.repositoryIds.filter((repositoryId, index) =>
+    projects[index] === null);
+  return { projects: projects.filter(Boolean), unauthorizedRepositoryIds, duplicateRepositoryIds, missingRepositoryIds };
+}
+
 export const APPROVED_PROJECT_DEPENDENCY_IMAGES = Object.freeze([
   'dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1',
   'dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae',
