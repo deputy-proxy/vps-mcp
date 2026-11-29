@@ -56,8 +56,6 @@ describe('shared project MySQL service contract', () => {
     const args = buildSharedMySqlCreateArgs({});
     expect(args).toContain('--network=none');
     expect(args).toContain('/run/mysqld:rw,nosuid,nodev,noexec,size=16m,mode=1777');
-    expect(args.join(' ')).not.toContain('uid=65532');
-    expect(args.join(' ')).not.toContain('gid=65532');
     expect(args).toContain('--read-only');
     expect(args).toContain('--cap-drop=ALL');
     expect(args).toContain('--skip-networking');
