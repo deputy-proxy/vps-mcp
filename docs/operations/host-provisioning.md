@@ -65,16 +65,16 @@ sudo systemd-run --wait --pipe --collect \
   --property=ProtectKernelModules=yes \
   --property=PrivateTmp=yes \
   --property="ReadWritePaths=/var/lib/vps-sandbox /run/user/${SANDBOX_UID}" \
-  /usr/bin/bash -lc '/usr/bin/node /usr/local/libexec/vps-mcp/rootless-runtime-preflight.mjs && UNIT_CGROUP="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)" && test -w "${UNIT_CGROUP}/cgroup.subtree_control" && test ! -w /sys/fs/cgroup/cgroup.subtree_control && test ! -w /sys/fs/cgroup/system.slice/cgroup.subtree_control && /usr/bin/podman --cgroup-manager=systemd info --debug && /usr/bin/podman --cgroup-manager=cgroupfs run --rm --pull=missing docker.io/library/alpine:3.21 id'
+  /usr/bin/bash -lc '/usr/bin/node /usr/local/libexec/vps-mcp/rootless-runtime-preflight.mjs && /usr/bin/podman --cgroup-manager=systemd info --debug && /usr/bin/podman --cgroup-manager=systemd run --cgroup-parent=vps-sandbox-workloads.slice --rm --pull=missing docker.io/library/alpine:3.21 id'
 ```
 
-The preflight must report `READY`. It verifies the effective runtime identity, systemd user manager D-Bus socket, delegated CPU/memory/PID controllers, user namespace, subordinate IDs, mapping helpers, `NoNewPrivileges=false`, the two mapping-helper capabilities, cgroup v2 delegation, network helper, Podman and writable rootless storage. The inline cgroup checks also confirm that the unit can write its own delegated subtree but cannot write the root or `system.slice` cgroup control files. A preflight run from a normal administrator shell or from the public MCP service is not equivalent.
+The preflight must report `READY`. It verifies the effective runtime identity, systemd user manager D-Bus socket, delegated CPU/memory/PID controllers, user namespace, subordinate IDs, mapping helpers, `NoNewPrivileges=false`, the two mapping-helper capabilities, cgroup v2 delegation, network helper, Podman and writable rootless storage. The inline cgroup checks verify the fixed user-manager workload slice, CPU controller propagation through its dedicated ancestors, and finite aggregate CPU, memory and PID limits. The smoke command then creates a disposable container directly beneath that slice. A preflight run from a normal administrator shell or from the public MCP service is not equivalent.
 
-This is an isolated feasibility test, not the final production service design. Systemd 255 supports only boolean values for `ProtectControlGroups`; `private` is not a valid value on this host. `ProtectControlGroups=no` is required for writable cgroup delegation, while `Delegate=cpu memory pids` transfers ownership only of the unit subtree to `vps-sandbox`; the host manager retains ownership above it. Because the hierarchy remains visible, explicitly verify that writes outside the delegated subtree are denied. `NoNewPrivileges=no` and the two-capability bounding set apply to the entire transient unit process tree, which is why it runs under the dedicated non-login `vps-sandbox` identity. Keep `RestrictSUIDSGID=yes`. Preserve the public MCP service's existing hardening without exception.
+The diagnostic process runs in its own transient system-service boundary with `Delegate=cpu memory pids`, `DelegateSubgroup=init.scope`, `NoNewPrivileges=no` and the two mapping-helper capabilities. It does not write cgroup controller files. Podman uses the user manager's dedicated workload slice for container scopes. The public MCP service remains unchanged, and no generic `user.slice` or public service cgroup is used as the workload parent.
 
 ## Restricted MCP runtime helper
 
-The public MCP process must not receive general sudo access. The repository includes a root-owned helper that exposes only three fixed diagnostics: `preflight`, `info` and `smoke`. It accepts exactly one operation name and does not accept shell commands, Podman arguments, image names, systemd properties, paths or environment overrides. Each operation runs in a fresh transient systemd service as `vps-sandbox` with the reviewed property set above. The smoke operation runs only the pinned Alpine 3.21 test image and removes its container automatically. This helper is an acceptance/diagnostic bridge, not the future general sandbox lifecycle API; workload create/stop/remove APIs remain subject to the design and review in #33.
+The public MCP process must not receive general sudo access. The repository includes a root-owned helper that exposes only three fixed diagnostics: `preflight`, `info` and `smoke`. It accepts exactly one operation name and does not accept shell commands, Podman arguments, image names, systemd properties, paths or environment overrides. Each operation runs in a fresh transient systemd service as `vps-sandbox` with the reviewed property set above. The smoke operation runs only the pinned Alpine 3.21 test image beneath `vps-sandbox-workloads.slice` and removes its container automatically. This helper is an acceptance/diagnostic bridge, not the future general sandbox lifecycle API; workload create/stop/remove APIs remain subject to the design and review in #33.
 
 The restricted MCP diagnostics broker is installed and managed as described in the section above. Do not install a sudoers rule or modify the public MCP service.
 
@@ -84,9 +84,9 @@ The restricted MCP diagnostics broker is installed and managed as described in t
 
 After installing the latest helper and broker, run the fixed MCP tool operation `runtime.acceptance` with `operation=acceptance`. It runs a temporary Alpine container under the dedicated `vps-sandbox` transient unit and verifies:
 
-- Rootless container identity and cgroup delegation boundaries.
+- Rootless container identity and the dedicated user-manager workload cgroup hierarchy.
 - Read-only root filesystem, dropped capabilities, no-new-privileges and network mode `none`.
-- Configured CPU, memory and PID limits, including the effective cgroup v2 values read inside the container.
+- Aggregate workload-slice CPU, memory and PID ceilings plus per-container CPU, memory and PID limits, including effective cgroup v2 values read inside the container.
 - Read-only and explicitly writable workspace bind mounts.
 - Absence of host-root and runtime-socket mounts.
 - Container removal and temporary workspace cleanup.
@@ -117,7 +117,7 @@ After the transient preflight and basic smoke test pass, verify and record each 
 5. Execute a command and verify the expected container identity and UID/GID mapping.
 6. Verify the container cannot read `/etc/shadow`, another user's home, the host runtime socket or arbitrary host paths.
 7. Verify only the explicit workspace mount is visible; verify read-only mounts reject writes.
-8. Verify CPU, memory and PID limits are enforced and observable under cgroup v2. Confirm the runtime identity cannot write to any cgroup outside its delegated transient-unit subtree.
+8. Verify CPU, memory and PID limits are enforced and observable under cgroup v2. Confirm the runtime uses the dedicated workload slice and cannot alter cgroup controls outside the user-manager-owned workload hierarchy.
 9. Verify the selected network mode works without exposing host networking; confirm and document egress behavior.
 10. Stop and remove the container; verify no process, mount or writable layer is left behind.
 11. Run the smoke test a second time and verify rootless storage remains usable. Record whether any transient unit or container state remains after the first run.

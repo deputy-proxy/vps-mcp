@@ -1,0 +1,7 @@
+[Slice]
+CPUAccounting=yes
+MemoryAccounting=yes
+TasksAccounting=yes
+CPUQuota=@@CPU_QUOTA@@
+MemoryMax=@@MEMORY_MAX@@
+TasksMax=@@GLOBAL_PIDS@@

@@ -69,7 +69,7 @@ function probeUserNamespace() {
   // unshare may be restricted by Ubuntu's AppArmor unprivileged_userns
   // transition even when Podman's dedicated AppArmor profile permits it.
   const output = command('podman', [
-    '--cgroup-manager=cgroupfs',
+    '--cgroup-manager=systemd',
     'unshare',
     'sh',
     '-c',
@@ -115,10 +115,8 @@ export function collectSnapshot() {
     if (fields?.[3]) diskAvailableBytes = Number(fields[3]) * 1024;
   }
 
-  // systemd-run creates a cgroup namespace for this delegated unit. In that
-  // namespace /proc/self/cgroup is relative to the namespace root (often "/"),
-  // not the host's system.slice path. Authenticate the unit using systemd's
-  // invocation ID and ControlGroup, then inspect that exact delegated subtree.
+  // Authenticate the fixed transient diagnostics unit, then independently
+  // inspect the dedicated user-manager workload slice used by Podman scopes.
   const unitName = process.env.VPS_SANDBOXCTL_UNIT ?? '';
   const invocationId = process.env.INVOCATION_ID ?? '';
   const unitInvocationId = unitName && /^[a-zA-Z0-9_.@-]+$/.test(unitName)
@@ -131,25 +129,43 @@ export function collectSnapshot() {
     invocationId && unitInvocationId === invocationId &&
     hostControlGroup && /^\/system\.slice\/vps-sandboxctl-[a-z]+-[0-9]+\.service$/.test(hostControlGroup)
   );
-  const serviceCgroup = unitIdentityValid ? `/sys/fs/cgroup${hostControlGroup}` : null;
-  const controllers = serviceCgroup
-    ? read(`${serviceCgroup}/cgroup.controllers`)?.split(/\s+/).filter(Boolean) ?? []
-    : [];
-  let subtreeControlWritable = false;
-  try {
-    if (serviceCgroup) accessSync(`${serviceCgroup}/cgroup.subtree_control`, constants.W_OK);
-    subtreeControlWritable = Boolean(serviceCgroup);
-  } catch { /* no delegation */ }
+  const sandboxUid = command('id', ['-u', RUNTIME_USER]);
+  const workloadSlice = 'vps-sandbox-workloads.slice';
+  const workloadControlGroup = command('systemctl', ['--user', 'show', workloadSlice, '--property=ControlGroup', '--value']);
+  const workloadActiveState = command('systemctl', ['--user', 'show', workloadSlice, '--property=ActiveState', '--value']);
+  const expectedWorkloadControlGroup = sandboxUid
+    ? `/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service/vps.slice/vps-sandbox.slice/${workloadSlice}`
+    : null;
+  const workloadCgroup = workloadControlGroup && workloadControlGroup === expectedWorkloadControlGroup
+    ? `/sys/fs/cgroup${workloadControlGroup}` : null;
   const requiredControllers = ['cpu', 'memory', 'pids'];
-  const cgroupDelegation = unitIdentityValid &&
-    requiredControllers.every((controller) => controllers.includes(controller)) && subtreeControlWritable;
+  const workloadControllers = workloadCgroup
+    ? read(`${workloadCgroup}/cgroup.controllers`)?.split(/\s+/).filter(Boolean) ?? [] : [];
+  const ancestorPaths = sandboxUid ? [
+    `/sys/fs/cgroup/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service`,
+    `/sys/fs/cgroup/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service/vps.slice`,
+    `/sys/fs/cgroup/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service/vps.slice/vps-sandbox.slice`,
+  ] : [];
+  const ancestorsDelegateCpu = ancestorPaths.length === 3 && ancestorPaths.every((directory) =>
+    (read(`${directory}/cgroup.subtree_control`) ?? '').split(/\s+/).includes('cpu'));
+  const effectiveCpuMax = workloadCgroup ? read(`${workloadCgroup}/cpu.max`) : null;
+  const effectiveMemoryMax = workloadCgroup ? read(`${workloadCgroup}/memory.max`) : null;
+  const effectivePidsMax = workloadCgroup ? read(`${workloadCgroup}/pids.max`) : null;
+  const cpuValues = effectiveCpuMax?.split(/\s+/).map(Number) ?? [];
+  const finiteCpuLimit = cpuValues.length === 2 && cpuValues.every((value) => Number.isSafeInteger(value) && value > 0);
+  const finiteMemoryLimit = Boolean(effectiveMemoryMax && /^\d+$/.test(effectiveMemoryMax) && BigInt(effectiveMemoryMax) > 0n);
+  const finitePidsLimit = Boolean(effectivePidsMax && /^\d+$/.test(effectivePidsMax) && Number(effectivePidsMax) > 0);
+  const workloadSliceReady = workloadActiveState === 'active' && Boolean(workloadCgroup)
+    && requiredControllers.every((controller) => workloadControllers.includes(controller))
+    && ancestorsDelegateCpu && finiteCpuLimit && finiteMemoryLimit && finitePidsLimit;
+  const cgroupDelegation = unitIdentityValid && workloadSliceReady;
 
   return {
     platform: process.platform,
     executionUser,
     cgroup: command('stat', ['-fc', '%T', '/sys/fs/cgroup']),
     cgroupDelegation,
-    cgroupDelegationDetail: `systemd ControlGroup=${hostControlGroup ?? 'unavailable'}; delegated path=${serviceCgroup ?? 'unavailable'}; unit identity valid=${unitIdentityValid}; controllers=${controllers.join(' ') || 'unavailable'}; cgroup.subtree_control writable=${subtreeControlWritable}`,
+    cgroupDelegationDetail: `diagnostic unit=${hostControlGroup ?? 'unavailable'}; unit identity valid=${unitIdentityValid}; workload slice=${workloadControlGroup ?? 'unavailable'}; active=${workloadActiveState}; controllers=${workloadControllers.join(' ') || 'unavailable'}; ancestor CPU delegation=${ancestorsDelegateCpu}; cpu.max=${effectiveCpuMax ?? 'unavailable'}; memory.max=${effectiveMemoryMax ?? 'unavailable'}; pids.max=${effectivePidsMax ?? 'unavailable'}`,
     userNamespace: userns.ok,
     userNamespaceDetail: userns.detail,
     subuid,

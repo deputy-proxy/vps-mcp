@@ -19,7 +19,7 @@ export function buildProjectPodCreateArgs(repositoryId) {
     '--label', `${LABEL_MANAGED}=true`,
     '--label', `${LABEL_REPOSITORY}=${repositoryId}`,
     '--label', `${LABEL_NETWORK_POLICY}=project-private-no-egress`,
-    '--cgroup-parent', '/system.slice/vps-sandbox-runtime.service',
+    '--cgroup-parent', 'vps-sandbox-workloads.slice',
   ];
 }
 
@@ -50,7 +50,7 @@ export function validateProjectPodInspection(value, repositoryId) {
     throw new Error('Project pod must not publish host ports');
   }
   if (pod.RestartPolicy !== 'unless-stopped') throw new Error('Project pod restart policy does not match the durable environment policy');
-  if (pod.CgroupParent !== '/system.slice/vps-sandbox-runtime.service') {
+  if (pod.CgroupParent !== 'vps-sandbox-workloads.slice') {
     throw new Error('Project pod cgroup parent does not match the delegated runtime boundary');
   }
   if (!Array.isArray(pod.Containers)) throw new Error('Project pod inspection is missing its workload container inventory');
