@@ -72,6 +72,42 @@ export function validateProjectPodInspection(value, repositoryId) {
   };
 }
 
+export function validateProjectPodRemovalInspection(value, repositoryId) {
+  const pod = onePod(value);
+  const expectedName = projectPodName(repositoryId);
+  if (pod.Name !== expectedName) throw new Error('Project pod name does not match its repository identity');
+  if (typeof pod.Id !== 'string' || !/^[a-f0-9]{64}$/i.test(pod.Id)) throw new Error('Project pod ID is invalid');
+  if (pod.Labels?.[LABEL_MANAGED] !== 'true' || pod.Labels?.[LABEL_REPOSITORY] !== repositoryId
+    || pod.Labels?.[LABEL_NETWORK_POLICY] !== 'project-private-no-egress') {
+    throw new Error('Project pod labels do not match the registered project identity and network policy');
+  }
+  if (pod.CreateInfra !== true || typeof pod.InfraContainerID !== 'string' || !/^[a-f0-9]{12,64}$/i.test(pod.InfraContainerID)) {
+    throw new Error('Project pod must have a verified infrastructure container');
+  }
+  if (pod.InfraConfig?.HostNetwork !== false) throw new Error('Project pod must not use host networking');
+  const bindings = pod.InfraConfig?.PortBindings;
+  if (bindings && Object.values(bindings).some((items) => Array.isArray(items) && items.length > 0)) {
+    throw new Error('Project pod must not publish host ports');
+  }
+  if (pod.RestartPolicy !== 'unless-stopped') throw new Error('Project pod restart policy does not match the durable environment policy');
+  if (pod.CgroupParent !== 'vps-sandbox-workloads.slice') {
+    throw new Error('Project pod cgroup parent does not match the delegated runtime boundary');
+  }
+  if (!Array.isArray(pod.Containers)) throw new Error('Project pod inspection is missing its workload container inventory');
+  const containers = pod.Containers.map((container) => {
+    const id = container.Id ?? container.id;
+    if (typeof id !== 'string' || !/^[a-f0-9]{64}$/i.test(id)) throw new Error('Project pod container inventory contains an invalid ID');
+    return { id, state: container.State ?? container.state };
+  });
+  return {
+    name: pod.Name,
+    id: pod.Id,
+    infraContainerId: pod.InfraContainerID,
+    state: pod.State,
+    containers,
+  };
+}
+
 export function validateProjectPodInfraInspection(value, pod) {
   const infra = onePod(value);
   if (infra.Id !== pod.infraContainerId || infra.Pod !== pod.id || infra.IsInfra !== true) {
