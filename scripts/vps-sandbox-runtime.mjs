@@ -3057,12 +3057,29 @@ export function validateProjectServiceCgroupV2Limits(values, resources) {
     'Project-service cgroup pids.max is missing, unbounded or exceeds its reservation');
   return { memoryMax: memory.toString(), cpuMax: cpu.join(' '), pidsMax: pids.toString() };
 }
+export function projectServiceCgroupTarget(cgroupRoot, cgroupPath, hasContainerSubgroup = false) {
+  assert(typeof cgroupRoot === 'string' && path.isAbsolute(cgroupRoot), 'Cgroup root must be an absolute path');
+  assert(typeof cgroupPath === 'string' && cgroupPath.length > 0 && !cgroupPath.split('/').includes('..'), 'Podman did not report a safe project-service cgroup path');
+  const root = path.resolve(cgroupRoot);
+  const scopeTarget = path.resolve(root, cgroupPath.replace(/^\/+/, ''));
+  assert(scopeTarget.startsWith(root + path.sep), 'Project-service cgroup path escaped the cgroup v2 root');
+  return hasContainerSubgroup ? path.join(scopeTarget, 'container') : scopeTarget;
+}
+
 async function verifyProjectServiceCgroupV2Limits(runtimeId, resources) {
   const cgroupPath = (await runPodman(['inspect', '--format', '{{.State.CgroupPath}}', runtimeId])).stdout.trim();
-  assert(cgroupPath && !cgroupPath.split('/').includes('..'), 'Podman did not report a safe project-service cgroup path');
   const cgroupRoot = '/sys/fs/cgroup';
-  const target = path.resolve(cgroupRoot, cgroupPath.replace(/^\/+/, ''));
-  assert(target.startsWith(cgroupRoot + path.sep), 'Project-service cgroup path escaped the cgroup v2 root');
+  const scopeTarget = projectServiceCgroupTarget(cgroupRoot, cgroupPath);
+  const containerTarget = projectServiceCgroupTarget(cgroupRoot, cgroupPath, true);
+  let hasContainerSubgroup = false;
+  try {
+    const child = await fs.stat(containerTarget);
+    assert(child.isDirectory(), 'Project-service container cgroup subgroup is not a directory');
+    hasContainerSubgroup = true;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  const target = hasContainerSubgroup ? containerTarget : scopeTarget;
   const realTarget = await fs.realpath(target);
   assert(realTarget === target, 'Project-service cgroup path is not canonical');
   const controllers = await fs.readFile(path.join(cgroupRoot, 'cgroup.controllers'), 'utf8');
