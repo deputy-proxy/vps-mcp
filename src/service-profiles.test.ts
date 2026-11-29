@@ -80,7 +80,13 @@ it("returns isolated profile copies so callers cannot mutate the catalog", () =>
 
 it("pins the approved MySQL 8.4 and Redis 8 images in a new immutable definition-only profile", () => {
   const profile = getServiceProfile("laravel-php", 4);
-  expect(profile).toMatchObject({ version: 4, readiness: "definition-only", runtime: { imageDigest: null } });
+  expect(profile).toMatchObject({
+    version: 4,
+    readiness: "definition-only",
+    runtime: {
+      imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:10a7f5152d0bea6be3bde3ea3c6697154f20245128372833629a6d547e298b72",
+    },
+  });
   expect(profile.restartPolicy).toBe("no");
   expect(serviceProfileReservationResources(profile, ["mysql"])).toEqual({ cpuMilli: 1000, memoryMiB: 1792, pids: 256, diskMiB: 20480 });
   expect(serviceProfileReservationResources(profile, ["mysql", "redis"])).toEqual({ cpuMilli: 1200, memoryMiB: 2048, pids: 320, diskMiB: 21504 });

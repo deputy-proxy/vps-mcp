@@ -52,4 +52,6 @@ Validated evidence:
 3. The CI Trivy scan reported zero HIGH/CRITICAL findings.
 4. The digest is pullable from GHCR; the VPS rootless runtime acceptance baseline passed 31/31 checks. This baseline does not exercise project-service provisioning.
 
+Laravel v4 reuses this exact runtime image digest because its PHP-FPM contract is unchanged from v3. The image already contains the Redis PHP extension (verified by the smoke test); the Redis server remains a separate optional dependency. No Redis service is pulled, started, or enabled by pinning this application image.
+
 This validates the image artifact for further review, not administrator approval of the digest or the profile for live provisioning. The profile remains `definition-only` until a disposable registered repository demonstrates broker-staged release/storage/cache/log mounts, project quota enforcement, PHP-FPM health, lifecycle/reboot recovery, and safe deprovisioning. Database provisioning/isolation, release build/migration orchestration, backup/restore and rollback also remain separate gates. Do not enable the profile or provision a project service until those checks pass. Never deploy by tag.

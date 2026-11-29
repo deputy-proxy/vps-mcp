@@ -141,9 +141,11 @@ const laravelPhpV4 = structuredClone(laravelPhpV3);
 laravelPhpV4.version = 4;
 laravelPhpV4.displayName = "Laravel / PHP 8.4 (MySQL 8.4 + Redis 8)";
 laravelPhpV4.readiness = "definition-only";
-// The PHP runtime digest is pinned only after the Redis-enabled image has
-// been built, scanned and published by the pull-request image pipeline.
-laravelPhpV4.runtime.imageDigest = null;
+// The Laravel v3 and v4 profiles share the same PHP-FPM runtime contract.
+// The already-published v3 image includes the Redis PHP extension and has
+// passed the exact-digest smoke test and vulnerability scan. Redis itself
+// remains an optional, separately pinned dependency and is not enabled here.
+laravelPhpV4.runtime.imageDigest = laravelPhpV3.runtime.imageDigest;
 laravelPhpV4.restartPolicy = "no";
 laravelPhpV4.dependencies = laravelPhpV4.dependencies.map((dependency) => dependency.name === "mysql"
   ? { ...dependency, version: "8.4.13", imageDigest: "dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1", restartPolicy: "no" }
