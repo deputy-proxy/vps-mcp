@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity } from './vps-sandbox-runtime.mjs';
+import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity } from './vps-sandbox-runtime.mjs';
 import { resourceReservationMatches } from './resource-governance.mjs';
 import { projectPodName } from './project-pod.mjs';
 import { projectDependencyWorkloadId } from './project-dependency.mjs';
@@ -15,6 +15,18 @@ describe('Podman subprocess environment', () => {
 
   it('falls back to Podman default temporary directory when TMPDIR is unset', () => {
     expect(buildPodmanEnvironment({}).TMPDIR).toBe('/var/tmp');
+  });
+
+  it('launches every Podman operation inside the vps-sandbox user manager scope', () => {
+    expect(buildPodmanInvocation(['exec', 'container-id', 'mysqladmin', 'ping'])).toEqual({
+      command: '/usr/bin/systemd-run',
+      args: ['--user', '--scope', '--quiet', '--', '/usr/bin/podman', '--cgroup-manager=systemd', 'exec', 'container-id', 'mysqladmin', 'ping'],
+    });
+  });
+
+  it('rejects malformed Podman argument arrays before spawning a process', () => {
+    expect(() => buildPodmanInvocation(['exec', 7])).toThrow('Podman arguments must be a string array');
+    expect(() => buildPodmanInvocation('exec container-id')).toThrow('Podman arguments must be a string array');
   });
 });
 

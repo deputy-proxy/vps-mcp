@@ -35,6 +35,7 @@ const MAINTENANCE_FILE = '/var/lib/vps-sandbox/maintenance.json';
 const WORKSPACE_WRITE_LEASE_ROOT = '/var/lib/vps-sandbox/operations/workspace-write-leases';
 const WORKSPACE_WRITE_LEASE_TTL_MS = 30_000;
 const PODMAN = '/usr/bin/podman';
+const SYSTEMD_RUN = '/usr/bin/systemd-run';
 const CGROUP_PARENT = 'vps-sandbox-workloads.slice';
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -1445,8 +1446,20 @@ export function buildPodmanEnvironment(runtimeEnvironment = process.env) {
     ...(restrictedTaskEgressEnabled() ? { HTTP_PROXY: EGRESS_PROXY_HOST, HTTPS_PROXY: EGRESS_PROXY_HOST, http_proxy: EGRESS_PROXY_HOST, https_proxy: EGRESS_PROXY_HOST, NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'localhost,127.0.0.1,::1' } : {}),
   };
 }
+export function buildPodmanInvocation(args) {
+  assert(Array.isArray(args) && args.every((arg) => typeof arg === 'string'),
+    'Podman arguments must be a string array');
+  // The runtime service is outside the vps-sandbox user manager's delegated
+  // cgroup tree. Run Podman in a transient user scope so systemd can place the
+  // client in that manager before it creates or execs delegated containers.
+  return {
+    command: SYSTEMD_RUN,
+    args: ['--user', '--scope', '--quiet', '--', PODMAN, '--cgroup-manager=systemd', ...args],
+  };
+}
 async function runPodman(args, timeout = DEFAULT_TIMEOUT_MS, maxBuffer = MAX_RESPONSE_BYTES) {
-  const { stdout, stderr } = await execFileAsync(PODMAN, ['--cgroup-manager=systemd', ...args], {
+  const invocation = buildPodmanInvocation(args);
+  const { stdout, stderr } = await execFileAsync(invocation.command, invocation.args, {
     encoding: 'utf8', timeout, maxBuffer,
     env: buildPodmanEnvironment(),
   });
@@ -3373,14 +3386,10 @@ export function assertTaskWorkspaceWritable(record) {
 
 async function runPodmanWithInput(args, input, timeout = DEFAULT_TIMEOUT_MS, maxBuffer = MAX_RESPONSE_BYTES) {
   return await new Promise((resolve, reject) => {
-    const child = execFile(PODMAN, ['--cgroup-manager=systemd', ...args], {
+    const invocation = buildPodmanInvocation(args);
+    const child = execFile(invocation.command, invocation.args, {
       encoding: 'utf8', timeout, maxBuffer,
-      env: {
-        PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-        HOME: '/var/lib/vps-sandbox',
-        XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR ?? '',
-        DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS ?? '',
-      },
+      env: buildPodmanEnvironment(),
     }, (error, stdout, stderr) => {
       if (error) {
         error.stdout = stdout ?? '';
