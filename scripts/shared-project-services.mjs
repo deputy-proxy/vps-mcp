@@ -131,7 +131,7 @@ export function buildSharedMySqlCreateArgs(input) {
   ];
 }
 
-export function validateSharedMySqlInspection(value, expected = {}) {
+export function validateSharedMySqlInspection(value, expected = {}, options = {}) {
   const item = Array.isArray(value) ? value[0] : value;
   assert(item && typeof item === 'object' && !Array.isArray(item), 'Podman returned invalid shared MySQL inspection data');
   assert(item.Config?.Image === (expected.image ?? SHARED_MYSQL_SERVICE.image), 'Shared MySQL image does not match the approved immutable digest');
@@ -157,13 +157,17 @@ export function validateSharedMySqlInspection(value, expected = {}) {
   const serverCommand = item.Config?.Cmd ?? [];
   const mysqlOptionsEntry = (item.Config?.Env ?? []).find((entry) => entry.startsWith('MYSQL_OPTIONS='));
   const mysqlOptions = mysqlOptionsEntry ? mysqlOptionsEntry.slice('MYSQL_OPTIONS='.length).split(/\s+/).filter(Boolean) : [];
-  assert(serverCommand.length === 1 && serverCommand[0] === 'mysqld'
+  const entrypointOptionsValid = serverCommand.length === 1 && serverCommand[0] === 'mysqld'
     && mysqlOptions.includes('--skip-networking')
     && mysqlOptions.includes('--socket=' + SHARED_MYSQL_SERVICE.socketPath)
     && mysqlOptions.includes('--skip-name-resolve')
     && mysqlOptions.includes('--local-infile=0')
-    && mysqlOptions.includes('--max-connections=180'),
-  'Shared MySQL server entrypoint options do not enforce the approved Unix-socket-only configuration');
+    && mysqlOptions.includes('--max-connections=180');
+  const safeLegacyCommand = serverCommand[0] === 'mysqld'
+    && serverCommand.slice(1).every((argument) => typeof argument === 'string'
+      && /^--[a-z0-9-]+(?:=[a-z0-9_./:-]+)?$/i.test(argument));
+  assert(entrypointOptionsValid || (options.allowLegacyEntrypoint === true && safeLegacyCommand),
+    'Shared MySQL server entrypoint options do not enforce the approved Unix-socket-only configuration');
   assert(!item.HostConfig?.PortBindings || Object.values(item.HostConfig.PortBindings).every((ports) => !Array.isArray(ports) || ports.length === 0),
     'Shared MySQL must not publish network ports');
   const binds = (item.Mounts ?? []).filter((mount) => mount.Type === 'bind');
@@ -178,10 +182,23 @@ export function validateSharedMySqlInspection(value, expected = {}) {
       'Shared MySQL bind mount does not match its approved source and access mode');
   }
   assert(binds.length === required.length, 'Shared MySQL contains an unexpected bind mount');
-  assert(mysqlOptions.includes('--skip-networking')
-    && mysqlOptions.includes('--socket=' + SHARED_MYSQL_SERVICE.socketPath),
-  'Shared MySQL must accept local Unix-socket connections only');
-  return { serviceId: SHARED_MYSQL_SERVICE.id, workloadId: SHARED_MYSQL_SERVICE.workloadId, runtimeId: item.Id, state: item.State?.Status ?? 'unknown' };
+  return {
+    serviceId: SHARED_MYSQL_SERVICE.id,
+    workloadId: SHARED_MYSQL_SERVICE.workloadId,
+    runtimeId: item.Id,
+    state: item.State?.Status ?? 'unknown',
+    entrypointOptionsValid,
+  };
+}
+
+export function sharedMySqlEntrypointRecoveryAction(input) {
+  assert(input && typeof input === 'object' && typeof input.entrypointOptionsValid === 'boolean',
+    'Shared MySQL entrypoint recovery input is invalid');
+  const activeProjectConsumers = input.activeProjectConsumers ?? 0;
+  assert(Number.isSafeInteger(activeProjectConsumers) && activeProjectConsumers >= 0,
+    'Shared MySQL active project consumer count is invalid');
+  if (input.entrypointOptionsValid) return 'keep';
+  return activeProjectConsumers === 0 ? 'replace' : 'operator-review';
 }
 
 export function sharedMySqlBootRecoveryAction(record, runtimeState) {
