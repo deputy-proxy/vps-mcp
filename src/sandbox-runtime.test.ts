@@ -81,6 +81,37 @@ describe('sandbox runtime request contract', () => {
     expect(() => validateSandboxRuntimeRequest({ operation: 'resource.reserve', repositoryId: 'repo-123', resources: { memoryMiB: 8192 } })).toThrow('memoryMiB');
   });
 
+  it('validates project dependency secret preparation without a workload ID', () => {
+    expect(() => validateSandboxRuntimeRequest({
+      operation: 'project-dependency.prepare-secrets',
+      repositoryId: 'deputy-proxy-vps-mcp-isolation-a-947747feeb',
+      environmentId: id,
+      mysqlEnabled: true,
+      redisEnabled: false,
+    })).not.toThrow();
+    expect(() => validateSandboxRuntimeRequest({
+      operation: 'project-dependency.prepare-secrets',
+      repositoryId: '../invalid',
+      environmentId: id,
+      mysqlEnabled: true,
+      redisEnabled: false,
+    })).toThrow('repository ID');
+    expect(() => validateSandboxRuntimeRequest({
+      operation: 'project-dependency.prepare-secrets',
+      repositoryId: 'repo-123',
+      environmentId: 'not-a-uuid',
+      mysqlEnabled: true,
+      redisEnabled: false,
+    })).toThrow('environment ID');
+    expect(() => validateSandboxRuntimeRequest({
+      operation: 'project-dependency.prepare-secrets',
+      repositoryId: 'repo-123',
+      environmentId: id,
+      mysqlEnabled: 'yes' as unknown as boolean,
+      redisEnabled: false,
+    })).toThrow('enabled flags');
+  });
+
   it('validates managed workspace write leases', () => {
     expect(() => validateSandboxRuntimeRequest({ operation: 'workspace.write.begin', repositoryId: 'repo-123', worktreeId: id })).not.toThrow();
     expect(() => validateSandboxRuntimeRequest({ operation: 'workspace.write.begin', repositoryId: '../repo', worktreeId: id })).toThrow('repository ID');
@@ -143,6 +174,37 @@ describe('sandbox runtime socket client', () => {
     });
     await new Promise<void>((resolve) => server!.listen(socketPath, resolve));
     await expect(requestSandboxRuntime<{ status: string }>({ operation: 'container.list' }, socketPath)).resolves.toEqual({ operation: 'container.list', status: 'ok' });
+  });
+
+  it('routes project dependency secret preparation without a workload ID', async () => {
+    socketPath = `/tmp/vps-runtime-project-secrets-${process.pid}-${Date.now()}.sock`;
+    const operations: Array<Record<string, unknown>> = [];
+    server = net.createServer((socket) => {
+      sockets.push(socket);
+      let input = '';
+      socket.on('data', (chunk) => {
+        input += chunk.toString();
+        if (!input.includes('\n')) return;
+        const request = JSON.parse(input.trim()) as Record<string, unknown>;
+        operations.push(request);
+        socket.end(JSON.stringify({ result: { ok: true, createdWithoutReturningValues: true } }) + '\n');
+      });
+    });
+    await new Promise<void>((resolve) => server!.listen(socketPath, resolve));
+    const adapter = createSandboxRuntimeAdapter(socketPath);
+    await expect(adapter.prepareProjectDependencySecrets({
+      repositoryId: 'deputy-proxy-vps-mcp',
+      environmentId: id,
+      mysqlEnabled: true,
+      redisEnabled: false,
+    })).resolves.toMatchObject({ ok: true, createdWithoutReturningValues: true });
+    expect(operations).toEqual([{
+      operation: 'project-dependency.prepare-secrets',
+      repositoryId: 'deputy-proxy-vps-mcp',
+      environmentId: id,
+      mysqlEnabled: true,
+      redisEnabled: false,
+    }]);
   });
 
   it('uses the dedicated project-service creation operation', async () => {
