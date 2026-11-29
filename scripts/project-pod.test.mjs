@@ -6,6 +6,7 @@ import {
   buildProjectPodMemberArgs,
   projectPodName,
   validateProjectPodInspection,
+  validateProjectPodRemovalInspection,
   validateProjectPodInfraInspection,
   validateProjectPodMemberInspection,
 } from './project-pod.mjs';
@@ -76,6 +77,24 @@ describe('project-private Podman pod contract', () => {
     expect(() => validateProjectPodInspection([{ ...pod, CgroupParent: '/user.slice' }], repositoryId)).toThrow('cgroup parent');
     expect(() => validateProjectPodInspection([{ ...pod, Containers: undefined }], repositoryId)).toThrow('container inventory');
     expect(() => validateProjectPodInspection([{ ...pod, Containers: [{ id: 'short' }] }], repositoryId)).toThrow('invalid ID');
+  });
+
+  it('allows safe removal of an empty legacy pod with extra shared namespaces', () => {
+    const legacy = { ...pod, SharedNamespaces: ['ipc', 'net', 'uts'] };
+    expect(validateProjectPodRemovalInspection(legacy, repositoryId)).toMatchObject({
+      name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID, containers: [],
+    });
+    expect(() => validateProjectPodInspection(legacy, repositoryId)).toThrow('share only');
+  });
+
+  it('rejects removal unless the pod identity and isolated infra configuration are verified', () => {
+    expect(() => validateProjectPodRemovalInspection({ ...pod, Labels: {} }, repositoryId)).toThrow('labels');
+    expect(() => validateProjectPodRemovalInspection({ ...pod, InfraConfig: { HostNetwork: true } }, repositoryId)).toThrow('host networking');
+    expect(() => validateProjectPodRemovalInspection({
+      ...pod, InfraConfig: { HostNetwork: false, PortBindings: { '3306/tcp': [{ HostPort: '3306' }] } },
+    }, repositoryId)).toThrow('publish host ports');
+    expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: 'bad' }] }, repositoryId)).toThrow('invalid ID');
+    expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: 'c'.repeat(64) }] }, repositoryId)).toThrow('still contains workload containers');
   });
 
   it('verifies the infra container has no network or published ports', () => {
