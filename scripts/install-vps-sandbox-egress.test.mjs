@@ -35,6 +35,7 @@ describe('VPS restricted egress firewall installer',()=>{
   expect(domains).not.toBeNull();
   const entries=domains[1].split(/\r?\n/);
   expect(entries).toContain('^dhi\\.io$');
+  expect(entries).toContain('^production\\.cloudfront\\.docker\\.com$');
   expect(entries).not.toContain('^.*\\.dhi\\.io$');
   expect(entries).not.toContain('.*dhi\\.io');
  });

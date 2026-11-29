@@ -110,7 +110,7 @@ export function buildSharedMySqlCreateArgs(input) {
     '--security-opt=no-new-privileges', '--security-opt=seccomp=/usr/share/containers/seccomp.json',
     '--pids-limit', String(resources.pids), '--memory', resources.memoryMiB + 'm', '--memory-swap=' + resources.memoryMiB + 'm',
     '--cpus', String(resources.cpuMilli / 1000), '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
-    '--tmpfs', '/run/mysqld:rw,nosuid,nodev,size=16m,uid=65532,gid=65532,mode=0700',
+    '--tmpfs', '/run/mysqld:rw,nosuid,nodev,noexec,size=16m,mode=1777',
     '--mount', 'type=bind,src=' + paths.data + ',dst=/var/lib/mysql,rw,nosuid,nodev',
     '--mount', 'type=bind,src=' + paths.socket + ',dst=/run/shared-mysql,rw,nosuid,nodev',
     '--mount', 'type=bind,src=' + path.join(paths.secrets, 'mysql-root-password') + ',dst=/run/secrets/mysql-root-password,ro,nosuid,nodev',

@@ -138,8 +138,8 @@ export function buildProjectDependencyCreateArgs(input) {
     '--security-opt=no-new-privileges', '--security-opt=seccomp=/usr/share/containers/seccomp.json',
     '--pids-limit', String(resources.pids), '--memory', `${resources.memoryMiB}m`, `--memory-swap=${resources.memoryMiB}m`,
     '--cpus', String(resources.cpuMilli / 1000), '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
-    ...(dependency === 'mysql' ? ['--tmpfs', '/run/mysqld:rw,nosuid,nodev,size=16m,uid=65532,gid=65532,mode=0700'] : []),
-    ...(dependency === 'mysql' ? ['--mount', `type=bind,src=${mounts.data},dst=${spec.target},rw,nosuid,nodev`] : ['--tmpfs', '/data:rw,nosuid,nodev,size=64m,uid=65532,gid=65532,mode=0700']),
+    ...(dependency === 'mysql' ? ['--tmpfs', '/run/mysqld:rw,nosuid,nodev,noexec,size=16m,mode=1777'] : []),
+    ...(dependency === 'mysql' ? ['--mount', `type=bind,src=${mounts.data},dst=${spec.target},rw,nosuid,nodev`] : ['--tmpfs', '/data:rw,nosuid,nodev,noexec,size=64m,mode=1777']),
     ...(DEPENDENCIES[dependency].secretFiles.flatMap((file) => [
       '--mount', `type=bind,src=${path.join(mounts.secrets, file)},dst=/run/secrets/${file},ro,nosuid,nodev`,
     ])),
