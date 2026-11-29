@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, projectServiceCgroupTarget, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity } from './vps-sandbox-runtime.mjs';
+import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, projectServiceCgroupTarget, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity, sharedProjectDatabaseRecordPath } from './vps-sandbox-runtime.mjs';
 import { resourceReservationMatches } from './resource-governance.mjs';
 import { projectPodName } from './project-pod.mjs';
 import { projectDependencyWorkloadId } from './project-dependency.mjs';
@@ -7,6 +7,14 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+
+describe('shared project database registry paths', () => {
+  it('uses the database identity, not the repository ID, as the registry filename', () => {
+    const repositoryId = 'deputy-proxy-vps-mcp-isolation-a-947747feeb';
+    expect(path.basename(sharedProjectDatabaseRecordPath(repositoryId)))
+      .toBe('project_a14159798a273808c8e4341e.json');
+  });
+});
 
 describe('Podman subprocess environment', () => {
   it('preserves the runtime service temporary directory for image pulls', () => {

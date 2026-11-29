@@ -1832,7 +1832,7 @@ async function prepareSharedMysqlProjectSecrets(repositoryId, environmentId, red
 
 const SHARED_DATABASE_RECORDS_DIR = path.join(DATA_DIR, 'shared-project-databases');
 const SHARED_SERVICE_REPOSITORY_ID = 'vps-shared-services';
-function sharedProjectDatabaseRecordPath(repositoryId) {
+export function sharedProjectDatabaseRecordPath(repositoryId) {
   safeRepositoryId(repositoryId);
   const identity = sharedProjectDatabaseIdentity(repositoryId);
   return path.join(SHARED_DATABASE_RECORDS_DIR, identity.database + '.json');
@@ -2195,7 +2195,7 @@ async function listSharedProjectDatabaseRecords({ createIfMissing = true } = {})
     const stat = await fs.lstat(file);
     assert(stat.isFile() && !stat.isSymbolicLink() && stat.uid === process.getuid() && stat.gid === process.getgid() && (stat.mode & 0o777) === 0o600, 'Shared project database registry contains an unsafe record');
     const record = JSON.parse(await fs.readFile(file, 'utf8'));
-    assert(entry.name === `${record.repositoryId}.json`, 'Shared project database registry filename does not match its repository identity');
+    assert(entry.name === path.basename(sharedProjectDatabaseRecordPath(record.repositoryId)), 'Shared project database registry filename does not match its repository database identity');
     assertSharedProjectDatabaseRecord(record, record.repositoryId);
     records.push(record);
   }
