@@ -109,6 +109,12 @@ export function expectedProjectServiceMountSources(repositoryId, releaseId, root
     };
   });
 }
+export function hasExactlyOneCanonicalProjectServiceMountSource(expectedSources, key, mountedSource) {
+  const matches = new Set(expectedSources
+    .map((sources) => sources[key])
+    .filter((source) => source === mountedSource));
+  return matches.size === 1;
+}
 export function isLegacyProjectServiceMountLayout(projectMounts) {
   return Boolean(projectMounts && typeof projectMounts === 'object' && !Array.isArray(projectMounts)
     && projectMounts.runtimeConfig === undefined && projectMounts.runtimeEnv === undefined);
@@ -1672,7 +1678,7 @@ async function verifyProjectServiceMounts(projectMounts, repositoryId, workloadI
   const expectedSources = expectedProjectServiceMountSources(repositoryId, projectMounts.releaseId);
   for (const [key, target] of Object.entries(expected)) {
     const mountedSource = path.resolve((await execFileAsync('/usr/bin/findmnt', ['-n', '-o', 'FSROOT', '--mountpoint', target], { encoding: 'utf8', timeout: 5000, maxBuffer: 8192 })).stdout.trim());
-    assert(expectedSources.filter((sources) => sources[key] === mountedSource).length === 1,
+    assert(hasExactlyOneCanonicalProjectServiceMountSource(expectedSources, key, mountedSource),
       'Project-service mount source does not match exactly one configured canonical repository and release root');
     const stat = await fs.lstat(target);
     assert(stat.isDirectory() && !stat.isSymbolicLink() && await fs.realpath(target) === target, 'Project-service mount target is not a canonical directory');
