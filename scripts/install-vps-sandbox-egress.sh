@@ -40,6 +40,7 @@ cat > /etc/vps-sandbox/egress/allowed-domains.txt <<'DOMAINS'
 ^registry-1\.docker\.io$
 ^auth\.docker\.io$
 ^production\.cloudflare\.docker\.com$
+^production\.cloudfront\.docker\.com$
 ^dhi\.io$
 ^quay\.io$
 ^ghcr\.io$
