@@ -68,7 +68,7 @@ jobs:
           script: |
             const result = process.env.QUALITY_RESULT;
             const state = result === 'success' ? 'success' : result === 'cancelled' ? 'error' : 'failure';
-            const shas = [...new Set(process.env.QUALITY_SHAS.trim().split(/\\s+/))];
+            const shas = [...new Set(process.env.QUALITY_SHAS.trim().split(/[ \t\r\n]+/))];
             for (const sha of shas) {
               await github.rest.repos.createCommitStatus({
                 owner: context.repo.owner,
