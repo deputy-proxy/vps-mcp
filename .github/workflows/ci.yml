@@ -10,6 +10,7 @@ on:
 permissions:
   contents: read
   statuses: write
+  checks: write
 
 jobs:
   quality:
@@ -78,6 +79,22 @@ jobs:
                 context: 'quality',
                 description: `Quality job ${result}`,
                 target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              });
+            }
+            if (context.eventName === 'pull_request') {
+              await github.rest.checks.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                name: 'quality',
+                head_sha: context.sha,
+                status: 'completed',
+                conclusion: result === 'success' ? 'success' : result === 'cancelled' ? 'cancelled' : 'failure',
+                completed_at: new Date().toISOString(),
+                output: {
+                  title: `Quality job ${result}`,
+                  summary: `Quality workflow result: ${result}. See the workflow run for full logs.`,
+                },
+                details_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
               });
             }
 
