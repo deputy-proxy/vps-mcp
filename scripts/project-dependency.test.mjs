@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   APPROVED_PROJECT_DEPENDENCY_IMAGES,
+  assertProjectDependencyContainerCreationAllowed,
   APPROVED_PROJECT_SERVICE_IMAGES,
   DEPENDENCIES,
   PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE,
@@ -14,6 +15,7 @@ import {
   validateProjectDependencyInspection,
 } from './project-dependency.mjs';
 import { projectPodName } from './project-pod.mjs';
+import { SHARED_MYSQL_SERVICE } from './shared-project-services.mjs';
 
 const repositoryId = 'deputy-proxy-vps-mcp-01d9433d21';
 const environmentId = '134e5321-b4d7-4d4f-be92-ce56a984adaa';
@@ -21,6 +23,13 @@ const mysqlId = projectDependencyWorkloadId(environmentId, 'mysql');
 const image = `dhi.io/mysql@sha256:${'a'.repeat(64)}`;
 const resources = { cpuMilli: 500, memoryMiB: 768, pids: 128, diskMiB: 10240 };
 const reservationResources = { cpuMilli: 1200, memoryMiB: 2048, pids: 320, diskMiB: 21504 };
+
+describe('project dependency creation policy', () => {
+  it('allows project-scoped Redis but refuses new per-project MySQL containers', () => {
+    expect(assertProjectDependencyContainerCreationAllowed('redis')).toBe(true);
+    expect(() => assertProjectDependencyContainerCreationAllowed('mysql')).toThrow('centrally managed shared MySQL service');
+  });
+});
 
 describe('project dependency runtime contract', () => {
   it('separates container-mounted secret files from host-only initialization credentials', () => {
@@ -32,16 +41,19 @@ describe('project dependency runtime contract', () => {
   });
 
   it('requires each dependency workload to match the registered application profile manifest', () => {
+    const sharedResources = { cpuMilli: 0, memoryMiB: 0, pids: 0, diskMiB: 0 };
     const parent = {
       id: environmentId, environmentId, workloadType: 'project-service', repositoryId, status: 'created',
-      reservationResources,
-      dependencies: [{ name: 'mysql', image, resources }],
+      reservationResources: { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 },
+      dependencies: [{ name: 'mysql', image: APPROVED_PROJECT_DEPENDENCY_IMAGES[0], resources: sharedResources,
+        scope: 'shared', serviceId: SHARED_MYSQL_SERVICE.id, credentialMode: 'project-database-user', isolation: 'shared-service-unix-socket' }],
     };
-    expect(validateProjectDependencyDeclaration(parent, { repositoryId, environmentId, dependency: 'mysql', image, resources, reservationResources })).toBe(true);
-    expect(() => validateProjectDependencyDeclaration(parent, { repositoryId, environmentId, dependency: 'redis', image, resources, reservationResources })).toThrow('not declared');
-    expect(() => validateProjectDependencyDeclaration(parent, { repositoryId: 'another-repo', environmentId, dependency: 'mysql', image, resources, reservationResources })).toThrow('registered project-service');
-    expect(() => validateProjectDependencyDeclaration({ ...parent, status: 'removed' }, { repositoryId, environmentId, dependency: 'mysql', image, resources, reservationResources })).toThrow('registered project-service');
-    expect(() => validateProjectDependencyDeclaration(parent, { repositoryId, environmentId, dependency: 'mysql', image, resources: { ...resources, cpuMilli: 100 }, reservationResources })).toThrow('does not match');
+    const request = { repositoryId, environmentId, dependency: 'mysql', image: APPROVED_PROJECT_DEPENDENCY_IMAGES[0], resources: sharedResources, reservationResources: parent.reservationResources };
+    expect(validateProjectDependencyDeclaration(parent, request)).toBe(true);
+    expect(() => validateProjectDependencyDeclaration(parent, { ...request, dependency: 'redis' })).toThrow('not declared');
+    expect(() => validateProjectDependencyDeclaration(parent, { ...request, repositoryId: 'another-repo' })).toThrow('registered project-service');
+    expect(() => validateProjectDependencyDeclaration({ ...parent, status: 'removed' }, request)).toThrow('registered project-service');
+    expect(() => validateProjectDependencyDeclaration({ ...parent, dependencies: [{ ...parent.dependencies[0], serviceId: 'wrong-service' }] }, request)).toThrow('shared service');
   });
 
   it('derives deterministic, distinct dependency workload identities', () => {
@@ -58,20 +70,10 @@ describe('project dependency runtime contract', () => {
     expect(() => dependencyStagingPaths('../escape', mysqlId)).toThrow('Invalid project dependency repository identity');
   });
 
-  it('builds a hardened MySQL container inside only its repository pod', () => {
+  it('refuses to build per-project MySQL containers because MySQL is a shared VPS service', () => {
     const mounts = dependencyStagingPaths(repositoryId, mysqlId);
-    const args = buildProjectDependencyCreateArgs({ workloadId: mysqlId, repositoryId, environmentId, dependency: 'mysql', image, resources, reservationResources, mounts, podName: projectPodName(repositoryId) });
-    expect(args).toContain('--read-only');
-    expect(args).toContain('--cap-drop=ALL');
-    expect(args).toContain('--security-opt=no-new-privileges');
-    expect(args).toContain('--pod');
-    expect(args).not.toContain('--publish');
-    expect(args).not.toContain('--network=host');
-    expect(args).toContain('MYSQL_ROOT_PASSWORD_FILE=/run/secrets/mysql-root-password');
-    expect(args).toContain('mysqld');
-    expect(args).toContain(`type=bind,src=${mounts.data},dst=/var/lib/mysql,rw,nosuid,nodev`);
-    expect(args).toContain(`type=bind,src=${mounts.secrets}/mysql-root-password,dst=/run/secrets/mysql-root-password,ro,nosuid,nodev`);
-    expect(args).toContain(`type=bind,src=${mounts.secrets}/mysql-root.cnf,dst=/run/secrets/mysql-root.cnf,ro,nosuid,nodev`);
+    expect(() => buildProjectDependencyCreateArgs({ workloadId: mysqlId, repositoryId, environmentId, dependency: 'mysql', image, resources, reservationResources, mounts, podName: projectPodName(repositoryId) }))
+      .toThrow('centrally managed shared MySQL service');
   });
 
   it('pins approved MySQL 8 and Redis 8 images and builds Redis as ephemeral authenticated cache', () => {
@@ -99,12 +101,16 @@ describe('project dependency runtime contract', () => {
   });
 
   it('fails closed for unpinned images, wrong mounts, wrong pod and over-reservation', () => {
-    const mounts = dependencyStagingPaths(repositoryId, mysqlId);
-    const base = { workloadId: mysqlId, repositoryId, environmentId, dependency: 'mysql', image, resources, reservationResources, mounts, podName: projectPodName(repositoryId) };
+    const redisId = projectDependencyWorkloadId(environmentId, 'redis');
+    const mounts = dependencyStagingPaths(repositoryId, redisId);
+    const redisImage = APPROVED_PROJECT_DEPENDENCY_IMAGES[1];
+    const redisResources = { cpuMilli: 200, memoryMiB: 256, pids: 64, diskMiB: 1024 };
+    const redisReservation = { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 };
+    const base = { workloadId: redisId, repositoryId, environmentId, dependency: 'redis', image: redisImage, resources: redisResources, reservationResources: redisReservation, mounts, podName: projectPodName(repositoryId) };
     expect(() => buildProjectDependencyCreateArgs({ ...base, image: 'mysql:8' })).toThrow('immutable sha256 digest');
     expect(() => buildProjectDependencyCreateArgs({ ...base, mounts: { ...mounts, data: '/tmp/data' } })).toThrow('canonical broker staging paths');
     expect(() => buildProjectDependencyCreateArgs({ ...base, podName: 'other-pod' })).toThrow('repository-private pod');
-    expect(() => buildProjectDependencyCreateArgs({ ...base, resources: { ...resources, cpuMilli: 1300 } })).toThrow('exceeds the aggregate');
+    expect(() => buildProjectDependencyCreateArgs({ ...base, resources: { ...redisResources, cpuMilli: 500 } })).toThrow('exceeds the aggregate');
   });
 
   it('uses authenticated health probes and rejects mismatched runtime identity or isolation', () => {

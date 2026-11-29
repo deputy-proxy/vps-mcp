@@ -432,6 +432,34 @@ export function createMcpServer(): McpServer {
     inputSchema: { includeDefinitionOnly: z.boolean().default(true) },
   }, async ({ includeDefinitionOnly }) => guarded(() => safely(async () => listServiceProfiles({ includeDefinitionOnly }))));
 
+  server.registerTool("shared-mysql.service.inspect", {
+    title: "Inspect shared MySQL service",
+    description: "Inspect the single VPS-level MySQL service, its immutable image, networkless runtime, hard service quota, cgroup limits and authenticated Unix-socket health. Does not expose administrative or project credentials.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {},
+  }, async () => guarded(() => safelySandbox(() => sandboxRuntime.inspectSharedMysqlService())));
+
+  server.registerTool("shared-mysql.service.start", {
+    title: "Start shared MySQL service",
+    description: "Create or start the single centrally managed MySQL service using its approved immutable image, global resource reservation, hard disk quota and networkless Unix-socket-only contract. Idempotent. Project database access is provisioned separately.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {},
+  }, async (_input, extra) => guarded(() => safelySandbox(async () => {
+    if (config.authMode === "oauth" && !hasRequiredScopes({ scp: extra.authInfo?.scopes ?? [] }, ["vps:admin"])) throw new Error("Insufficient scope: vps:admin is required to start shared infrastructure services");
+    return sandboxRuntime.ensureSharedMysqlService();
+  })));
+
+  server.registerTool("shared-mysql.service.stop", {
+    title: "Stop shared MySQL service",
+    description: "Stop the centrally managed MySQL service only when no project application is running or desires a running state. Project databases and data are retained. Requires explicit confirmation and vps:admin scope for OAuth callers.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: { confirm: z.boolean() },
+  }, async ({ confirm }, extra) => guarded(() => safelySandbox(async () => {
+    if (!confirm) throw new Error("Stopping shared MySQL requires confirm=true");
+    if (config.authMode === "oauth" && !hasRequiredScopes({ scp: extra.authInfo?.scopes ?? [] }, ["vps:admin"])) throw new Error("Insufficient scope: vps:admin is required to stop shared infrastructure services");
+    return sandboxRuntime.stopSharedMysqlService();
+  })));
+
   server.registerTool("project-environment.profile.promote", {
     title: "Promote an approved service profile",
     description: "Persistently promote a digest-pinned service profile to deployable after an administrator approval. Requires VPS_SERVICE_PROFILE_PROMOTION_ENABLED=true; OAuth callers must also have the vps:admin scope. This changes profile readiness only and does not provision, start or deploy workloads.",
@@ -466,7 +494,7 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("project-environment.register", {
     title: "Register persistent project environment",
-    description: "Create an idempotent durable metadata record for a registered repository and reserve the aggregate resource vector for the application plus selected dependencies. Required dependencies are enabled by default; optional dependencies such as Redis can be explicitly enabled during registration. The selection is immutable after registration. An existing idle environment can change profile version or switch to another repository-allowed profile only with an explicit version and complete resource vector and only when no workloads are registered. This changes metadata and reservations only; it does not provision or start containers.",
+    description: "Create an idempotent durable metadata record for a registered repository and reserve the aggregate resource vector for the application plus selected dependencies. Required dependencies are enabled by default; optional dependencies such as Redis can be explicitly enabled during registration. The selection is immutable after registration. An existing idle environment can change profile version, repository-allowed profile, or dependency selection only as part of an explicit versioned profile upgrade with a complete resource vector and no registered workloads. This changes metadata and reservations only; it does not provision or start containers.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       repositoryId: z.string().min(2).max(200),
@@ -505,14 +533,14 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("project-environment.provision", {
     title: "Provision persistent project service",
-    description: "Create the repository's persistent application and selected dependency containers from its active or candidate release. Requires a deployable profile with approved immutable image digests, protected secret files, canonical data mounts and an aggregate resource reservation. Containers remain stopped until the environment start operation verifies and starts dependencies in order.",
+    description: "Create the repository's persistent application runtime and project-scoped optional dependencies from its active or candidate release. Shared MySQL is ensured once at VPS level and the project receives its own database, credentials, hard quota and read-only Unix-socket mount. Requires a deployable profile with approved immutable image digests, protected secret files, canonical data mounts and an aggregate resource reservation. Project workloads remain stopped until the environment start operation verifies dependencies in order.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: { repositoryId: z.string().min(2).max(200) },
   }, async ({ repositoryId }) => guarded(() => safelySandbox(() => provisionProjectEnvironment(repositoryId, sandboxRuntime))));
 
   server.registerTool("project-environment.runtime.inspect", {
     title: "Inspect persistent project-service runtime",
-    description: "Inspect the application and every enabled dependency, including verified pod membership and health. Does not expose secret values or mutate workloads.",
+    description: "Inspect the application, each project-scoped dependency, the shared MySQL service and this project’s database grant, including verified health and resource limits. Does not expose secret values or mutate workloads.",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: { repositoryId: z.string().min(2).max(200) },
   }, async ({ repositoryId }) => guarded(() => safelySandbox(() => inspectProjectEnvironmentRuntime(repositoryId, sandboxRuntime))));
@@ -526,7 +554,7 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("project-environment.stop", {
     title: "Stop persistent project service",
-    description: "Stop the application first, then Redis and MySQL, without deleting persistent project data or releasing its resource reservation.",
+    description: "Stop the application first, then only project-scoped optional dependencies such as Redis. The centrally managed shared MySQL service is never stopped by a project-level stop operation. Persistent project data and resource reservations are retained.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: { repositoryId: z.string().min(2).max(200) },
   }, async ({ repositoryId }) => guarded(() => safelySandbox(() => stopProjectEnvironment(repositoryId, sandboxRuntime))));
@@ -547,7 +575,7 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("project-environment.deprovision", {
     title: "Deprovision persistent project service",
-    description: "Remove the application and selected dependency containers, unstage secret/data mounts, retain database and project storage data, and release the repository reservation only after every project workload is removed. Requires explicit confirmation.",
+    description: "Remove the application and project-scoped dependency containers, unstage secret/data mounts, revoke only this project's shared MySQL user while retaining its database and storage data, and release the repository reservation only after every project workload is removed. The shared MySQL service and other projects remain untouched. Requires explicit confirmation.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: { repositoryId: z.string().min(2).max(200), confirm: z.boolean() },
   }, async ({ repositoryId, confirm }) => guarded(() => safelySandbox(async () => {
@@ -557,7 +585,7 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("project-environment.retire", {
     title: "Permanently retire project environment",
-    description: "Permanently delete a successfully deprovisioned project's releases, database, storage, backups and generated credentials, remove its registry entry and release any remaining reservation. Requires explicit confirmation.",
+    description: "Permanently delete a successfully deprovisioned project's releases, its own database on the shared MySQL service, storage, backups and generated credentials, remove its registry entry and release any remaining reservation. The shared MySQL service and other projects remain untouched. Requires explicit confirmation.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: { repositoryId: z.string().min(2).max(200), confirm: z.boolean() },
   }, async ({ repositoryId, confirm }) => guarded(() => safelySandbox(() => retireProjectEnvironment(repositoryId, sandboxRuntime, confirm))));

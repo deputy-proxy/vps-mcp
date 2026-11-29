@@ -6,6 +6,10 @@ import path from 'node:path';
 const roots=['/var/lib/vps-mcp/task-workspaces/worktrees','/srv/vps-mcp-workspaces'];
 const mapFile='/etc/vps-sandbox/project-quotas.json';
 const stagingRoot='/var/lib/vps-sandbox-mounts';
+const sharedMysqlRoot='/var/lib/vps-sandbox/shared-services/mysql';
+const sharedMysqlSocketRoot=path.join(sharedMysqlRoot,'socket');
+const sharedMysqlDataRoot=path.join(sharedMysqlRoot,'data');
+const sharedMysqlSecretsRoot=path.join(sharedMysqlRoot,'secrets');
 const repoRe=/^[a-z0-9][a-z0-9._-]{1,199}$/i;
 const uuidRe=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const run=(cmd,args,timeout=30000)=>execFileSync(cmd,args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout,env:{PATH:'/usr/sbin:/usr/bin:/sbin:/bin'}}).trim();
@@ -77,6 +81,53 @@ export function applyProjectEnvironmentQuota(repositoryId,environmentId,diskMiB)
  registry[String(id)]=identity;
  const tmp=mapFile+'.'+process.pid+'.tmp';fs.writeFileSync(tmp,JSON.stringify(registry,null,2)+String.fromCharCode(10),{mode:0o600,flag:'wx'});fs.renameSync(tmp,mapFile);fs.chownSync(mapFile,0,0);fs.chmodSync(mapFile,0o600);
  return {ok:true,projectId:id,repositoryId,environmentId,diskMiB,mountpoint:mount,filesystem:type,enforcement:'ext4-project-quota'};
+}
+
+
+export function validateSharedMysqlQuotaSize(diskMiB){
+ if(!Number.isInteger(diskMiB)||diskMiB<128||diskMiB>102400)throw Error('Shared MySQL disk quota must be between 128 and 102400 MiB');
+ return diskMiB;
+}
+function applySharedMysqlProjectQuota(target,identity,diskMiB,recursive=true){
+ validateSharedMysqlQuotaSize(diskMiB);
+ canonicalDirectory(target,'Shared MySQL quota target');
+ const uid=Number(run('/usr/bin/id',['-u','vps-sandbox']));
+ const gid=Number(run('/usr/bin/id',['-g','vps-sandbox']));
+ const st=fs.lstatSync(target);if(st.uid!==uid||st.gid!==gid||(st.mode&0o002)!==0)throw Error('Shared MySQL quota target has unexpected ownership or world-writable permissions');
+ const workspaceMount=run('/usr/bin/findmnt',['-n','-o','TARGET','-T',target]);
+ const type=run('/usr/bin/findmnt',['-n','-o','FSTYPE','-T',target]);
+ const opts=run('/usr/bin/findmnt',['-n','-o','OPTIONS','-T',target]).split(',');
+ const device=run('/usr/bin/findmnt',['-n','-o','MAJ:MIN','-T',target]);
+ let mount=workspaceMount;
+ if(workspaceMount!=='/'&&device===run('/usr/bin/findmnt',['-n','-o','MAJ:MIN','-T','/'])){
+  const rootType=run('/usr/bin/findmnt',['-n','-o','FSTYPE','-T','/']);
+  const rootOpts=run('/usr/bin/findmnt',['-n','-o','OPTIONS','-T','/']).split(',');
+  if(rootType!=='ext4'||!rootOpts.some(x=>x==='prjquota'||x==='pquota'))throw Error('Shared MySQL hard quotas unavailable: underlying root filesystem must be ext4 mounted with prjquota');
+  mount='/';
+ }else if(type!=='ext4'||!opts.some(x=>x==='prjquota'||x==='pquota'))throw Error('Shared MySQL hard quotas unavailable: filesystem must be ext4 mounted with prjquota');
+ const id=Math.max(10000,Number.parseInt(createHash('sha256').update(identity).digest('hex').slice(0,8),16)&0x7fffffff);
+ fs.mkdirSync(path.dirname(mapFile),{recursive:true,mode:0o750});
+ let registry={};try{const mapStat=fs.lstatSync(mapFile);if(!mapStat.isFile()||mapStat.isSymbolicLink()||mapStat.uid!==0||(mapStat.mode&0o077)!==0)throw Error('Unsafe quota registry');registry=JSON.parse(fs.readFileSync(mapFile,'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;}
+ for(const [otherId,other] of Object.entries(registry))if(Number(otherId)===id&&other!==identity)throw Error('Shared MySQL project quota ID collision');
+ if(recursive)run('/usr/bin/find',['-P',target,'-xdev','(','-type','f','-o','-type','d',')','-exec','/usr/bin/chattr','-p',String(id),'{}','+'],120000);
+ else run('/usr/bin/find',['-P',target,'-mindepth','1','-maxdepth','1','-type','f','-exec','/usr/bin/chattr','-p',String(id),'{}','+'],120000);
+ run('/usr/bin/chattr',['-p',String(id),target]);
+ run('/usr/bin/chattr',['+P',target]);
+ run('/usr/sbin/setquota',['-P',String(id),'0',String(diskMiB*1024),'0','0',mount]);
+ registry[String(id)]=identity;
+ const temporary=mapFile+'.'+process.pid+'.shared.tmp';fs.writeFileSync(temporary,JSON.stringify(registry,null,2)+String.fromCharCode(10),{mode:0o600,flag:'wx'});fs.renameSync(temporary,mapFile);fs.chownSync(mapFile,0,0);fs.chmodSync(mapFile,0o600);
+ return {projectId:id,diskMiB,mountpoint:mount,filesystem:type,enforcement:'ext4-project-quota'};
+}
+function applySharedMysqlServiceQuota(diskMiB){
+ if(process.getuid()!==0)throw Error('Quota helper must run as root');
+ return applySharedMysqlProjectQuota(sharedMysqlDataRoot,'shared-service/mysql/v1',diskMiB,false);
+}
+export function applySharedMysqlProjectDatabaseQuota(repositoryId,diskMiB){
+ if(process.getuid()!==0)throw Error('Quota helper must run as root');
+ if(!repoRe.test(repositoryId))throw Error('Invalid shared MySQL repository identity');
+ const suffix=createHash('sha256').update(repositoryId).digest('hex').slice(0,24);
+ const target=path.join(sharedMysqlDataRoot,'project_'+suffix);
+ return applySharedMysqlProjectQuota(target,'shared-mysql-database/'+repositoryId,diskMiB);
 }
 
 export function stageWorkspaceMount(repositoryId,worktreeId,workloadId){
@@ -239,11 +290,86 @@ function mountProjectPath(source,target,readOnly){
   throw error;
  }
 }
-export function stageProjectServiceMounts(repositoryId,workloadId,releaseId){
+
+function ensureSharedMysqlDirectories(){
+ const uid=Number(run('/usr/bin/id',['-u','vps-sandbox']));
+ const gid=Number(run('/usr/bin/id',['-g','vps-sandbox']));
+ for(const [directory,owner,group,mode] of [
+  ['/var/lib/vps-sandbox/shared-services',0,gid,0o750],
+  [sharedMysqlRoot,0,gid,0o750],
+  [sharedMysqlDataRoot,uid,gid,0o750],
+  [sharedMysqlSocketRoot,uid,gid,0o770],
+  [sharedMysqlSecretsRoot,0,gid,0o750],
+ ]){
+  fs.mkdirSync(directory,{recursive:true,mode});
+  const st=fs.lstatSync(directory);
+  if(!st.isDirectory()||st.isSymbolicLink()||fs.realpathSync(directory)!==directory)throw Error('Shared MySQL path is not a canonical directory');
+  fs.chownSync(directory,owner,group);fs.chmodSync(directory,mode);
+ }
+ const writeIfAbsent=(file,content)=>{
+  try{const st=fs.lstatSync(file);if(!st.isFile()||st.isSymbolicLink()||st.uid!==0||st.gid!==gid||(st.mode&0o777)!==0o440)throw Error('Existing shared MySQL secret has unsafe ownership or permissions');return fs.readFileSync(file,'utf8');}
+  catch(error){if(error.code!=='ENOENT')throw error;writeProtectedSecret(file,content,gid);return content;}
+ };
+ const password=writeIfAbsent(path.join(sharedMysqlSecretsRoot,'mysql-root-password'),randomBytes(48).toString('base64url')).trim();
+ if(!/^[A-Za-z0-9_-]{64}$/.test(password))throw Error('Shared MySQL root credential is invalid');
+ const clientConfig='[client]\nuser=root\npassword='+password+'\nsocket=/run/shared-mysql/mysqld.sock\nprotocol=SOCKET\n';
+ if(writeIfAbsent(path.join(sharedMysqlSecretsRoot,'mysql-root.cnf'),clientConfig)!==clientConfig)throw Error('Shared MySQL root client configuration does not match its protected credential');
+ const quota=applySharedMysqlServiceQuota(20480);
+ return {ok:true,serviceId:'shared-mysql-v1',quota,paths:{data:sharedMysqlDataRoot,socket:sharedMysqlSocketRoot,secrets:sharedMysqlSecretsRoot},createdWithoutReturningValues:true};
+}
+function prepareSharedMysqlProjectSecrets(repositoryId,environmentId,redisEnabled){
+ if(process.getuid()!==0)throw Error('Shared project database secrets must be prepared by root');
+ if(!repoRe.test(repositoryId)||!uuidRe.test(environmentId)||typeof redisEnabled!=='boolean')throw Error('Invalid shared project database identity');
+ const configured=projectEnvironmentRootForRepository(repositoryId);
+ const expectedUid=Number(run('/usr/bin/id',['-u',configured.owner]));
+ const expectedGid=Number(run('/usr/bin/id',['-g',configured.owner]));
+ const environment=canonicalDirectory(path.join(configured.root,repositoryId),'Project environment');
+ const secrets=path.join(environment,'secrets');const application=path.join(secrets,'application');const backupSecrets=path.join(secrets,'backup');
+ const redis=path.join(secrets,'redis');const legacyMysql=path.join(secrets,'mysql');const legacyDatabase=path.join(environment,'database');const sandboxGid=Number(run('/usr/bin/id',['-g','vps-sandbox']));
+ for(const legacyPath of [legacyMysql]){try{const st=fs.lstatSync(legacyPath);if(!st.isDirectory()||st.isSymbolicLink()||fs.readdirSync(legacyPath).length>0)throw Error('Legacy per-project MySQL secrets must be explicitly migrated or retired before shared MySQL provisioning');}catch(error){if(error.code!=='ENOENT')throw error;}}
+ try{const st=fs.lstatSync(legacyDatabase);if(!st.isDirectory()||st.isSymbolicLink()||fs.readdirSync(legacyDatabase).length>0)throw Error('Legacy per-project MySQL data must be explicitly migrated or retired before shared MySQL provisioning');}catch(error){if(error.code!=='ENOENT')throw error;}
+ if(!redisEnabled){try{const st=fs.lstatSync(redis);if(!st.isDirectory()||st.isSymbolicLink()||fs.readdirSync(redis).length>0)throw Error('Existing Redis credentials must be explicitly retired before selecting Redis disabled');}catch(error){if(error.code!=='ENOENT')throw error;}}
+ ensureSecretDirectory(secrets,sandboxGid);ensureSecretDirectory(application,sandboxGid);ensureSecretDirectory(backupSecrets,sandboxGid);
+ if(redisEnabled)ensureSecretDirectory(redis,sandboxGid);
+ const writeIfAbsent=(file,content)=>{
+  try{const st=fs.lstatSync(file);if(!st.isFile()||st.isSymbolicLink()||st.uid!==0||st.gid!==sandboxGid||(st.mode&0o777)!==0o440)throw Error('Existing project secret has unsafe ownership or permissions');return fs.readFileSync(file,'utf8');}
+  catch(error){if(error.code!=='ENOENT')throw error;writeProtectedSecret(file,content,sandboxGid);return content;}
+ };
+ const suffix=createHash('sha256').update(repositoryId).digest('hex').slice(0,24);
+ const database='project_'+suffix;const username='project_'+suffix;
+ const appKey=writeIfAbsent(path.join(application,'app-key'),randomBytes(32).toString('base64')).trim();
+ const appPassword=writeIfAbsent(path.join(application,'mysql-app-password'),randomBytes(48).toString('base64url')).trim();
+ let redisPassword='';
+ if(redisEnabled){
+  const acl=writeIfAbsent(path.join(redis,'redis-users.acl'),`user default off\nuser app on >${randomBytes(48).toString('base64url')} ~* &* +@all\n`);
+  const match=/^user default off\nuser app on >([A-Za-z0-9_-]+) ~\* &\* \+@all\n$/.exec(acl);
+  if(!match)throw Error('Existing Redis ACL file does not match the isolated application-user policy');
+  redisPassword=match[1];
+  if(writeIfAbsent(path.join(redis,'redis-app-password'),redisPassword)!==redisPassword)throw Error('Existing Redis application credential does not match its protected ACL');
+  const redisConfig='bind 0.0.0.0\nprotected-mode yes\naclfile /run/secrets/redis-users.acl\ndir /data\nsave ""\nappendonly no\n';
+  if(writeIfAbsent(path.join(redis,'redis.conf'),redisConfig)!==redisConfig)throw Error('Existing Redis configuration does not match its isolated cache policy');
+ }
+ writeIfAbsent(path.join(backupSecrets,'backup.key'),randomBytes(32).toString('base64url'));
+ const backups=path.join(environment,'backups');fs.mkdirSync(backups,{recursive:true,mode:0o700});
+ const backupsStat=fs.lstatSync(backups);if(!backupsStat.isDirectory()||backupsStat.isSymbolicLink()||fs.realpathSync(backups)!==backups)throw Error('Project backup path is not a canonical directory');
+ fs.chownSync(backups,expectedUid,expectedGid);fs.chmodSync(backups,0o700);
+ run('/usr/bin/setfacl',['-m','u:vps-sandbox:rwX','-m','d:u:vps-sandbox:rwX',backups]);
+ const runtimeEnv=['APP_ENV=local','APP_DEBUG=true',`APP_KEY=base64:${appKey}`,'LOG_CHANNEL=stderr',
+  'DB_CONNECTION=mysql','DB_HOST=localhost','DB_SOCKET=/run/mysql/mysqld.sock','DB_DATABASE='+database,'DB_USERNAME='+username,'DB_PASSWORD='+appPassword,
+  `CACHE_STORE=${redisEnabled?'redis':'file'}`,'SESSION_DRIVER=file','QUEUE_CONNECTION=sync',
+  ...(redisEnabled?['REDIS_CLIENT=phpredis','REDIS_HOST=127.0.0.1','REDIS_PASSWORD='+redisPassword,'REDIS_PORT=6379','REDIS_USERNAME=app']:[]),
+ ].join('\n')+'\n';
+ if(writeIfAbsent(path.join(application,'runtime.env'),runtimeEnv)!==runtimeEnv)throw Error('Existing project runtime configuration does not match its shared database identity and optional dependency selection');
+ return {ok:true,repositoryId,environmentId,database,username,redisEnabled,secretPaths:{application:'/secrets/application',backup:'/secrets/backup',redis:redisEnabled?'/secrets/redis':null},createdWithoutReturningValues:true};
+}
+
+export function stageProjectServiceMounts(repositoryId,workloadId,releaseId,sharedMysqlEnabled=false){
  if(process.getuid()!==0)throw Error('Quota helper must run as root');
  if(!repoRe.test(repositoryId)||!uuidRe.test(workloadId))throw Error('Invalid project staging identity');
  const sources=resolveProjectServicePaths(repositoryId,releaseId);
  assertProjectEnvironmentOwnership(sources,repositoryId);
+ if(typeof sharedMysqlEnabled!=='boolean')throw Error('Shared MySQL mount selection must be boolean');
+ if(sharedMysqlEnabled){canonicalDirectory(sharedMysqlSocketRoot,'Shared MySQL socket directory');const socket=fs.lstatSync(path.join(sharedMysqlSocketRoot,'mysqld.sock'));if(!socket.isSocket()||socket.isSymbolicLink())throw Error('Shared MySQL Unix socket is unavailable');}
  const sandboxGid=Number(run('/usr/bin/id',['-g','vps-sandbox']));
  const base=path.join(stagingRoot,'projects',repositoryId,workloadId);
  ensureProjectStagingDirectory(path.join(stagingRoot,'projects'),sandboxGid);
@@ -255,14 +381,14 @@ export function stageProjectServiceMounts(repositoryId,workloadId,releaseId){
  const runtimeEnv=path.join(runtimeConfig,'runtime.env');
  const runtimeEnvStat=fs.lstatSync(runtimeEnv);
  if(!runtimeEnvStat.isFile()||runtimeEnvStat.isSymbolicLink()||runtimeEnvStat.uid!==0||runtimeEnvStat.gid!==sandboxGid||(runtimeEnvStat.mode&0o777)!==0o440)throw Error('Project runtime environment file has unsafe ownership or permissions');
- const targets={release:path.join(base,'release'),storage:path.join(base,'storage'),cache:path.join(base,'cache'),logs:path.join(base,'logs'),runtimeConfig:path.join(base,'runtime-config')};
+ const targets={release:path.join(base,'release'),storage:path.join(base,'storage'),cache:path.join(base,'cache'),logs:path.join(base,'logs'),runtimeConfig:path.join(base,'runtime-config'),...(sharedMysqlEnabled?{mysqlSocket:path.join(base,'mysql-socket')}:{})};
  for(const target of Object.values(targets))try{fs.mkdirSync(target,{mode:0o750});}catch(e){if(e.code!=='EEXIST')throw e;}
- const keys=['release','storage','cache','logs','runtimeConfig'];
+ const keys=['release','storage','cache','logs','runtimeConfig',...(sharedMysqlEnabled?['mysqlSocket']:[])];
  const existing=[];
  for(const key of keys){
   if(!isMountpoint(targets[key]))continue;
   const mountedSource=path.resolve(run('/usr/bin/findmnt',['-n','-o','FSROOT','--mountpoint',targets[key]],10000));
-  if(mountedSource!==sources[key])throw Error('Project staging target is mounted from a different source');
+  if(mountedSource!==(key==='mysqlSocket'?sharedMysqlSocketRoot:sources[key]))throw Error('Project staging target is mounted from a different source');
   existing.push(key);
  }
  if(existing.length!==0&&existing.length!==keys.length)throw Error('Partial project mount set exists; refusing to alter an inconsistent workload');
@@ -270,14 +396,14 @@ export function stageProjectServiceMounts(repositoryId,workloadId,releaseId){
  const created=[];
  try{
   grantProjectRuntimeAccess(repositoryId,releaseId);
-  for(const key of keys)if(mountProjectPath(sources[key],targets[key],key==='release'||key==='runtimeConfig'))created.push(key);
+  for(const key of keys){const source=key==='mysqlSocket'?sharedMysqlSocketRoot:sources[key];if(mountProjectPath(source,targets[key],key==='release'||key==='runtimeConfig'||key==='mysqlSocket'))created.push(key);}
  }catch(error){
   for(const key of created.reverse()){
    const target=targets[key];
    try{
     if(isMountpoint(target)){
      const mountedSource=path.resolve(run('/usr/bin/findmnt',['-n','-o','FSROOT','--mountpoint',target],10000));
-     if(mountedSource===sources[key])run('/usr/bin/umount',['--',target],30000);
+     if(mountedSource===(key==='mysqlSocket'?sharedMysqlSocketRoot:sources[key]))run('/usr/bin/umount',['--',target],30000);
     }
    }catch{}
   }
@@ -290,10 +416,11 @@ export function stageProjectServiceMounts(repositoryId,workloadId,releaseId){
  }
  return {ok:true,repositoryId,workloadId,releaseId,stagedPaths:{...targets,runtimeEnv:path.join(targets.runtimeConfig,'runtime.env')}};
 }
-export function unstageProjectServiceMounts(repositoryId,workloadId,releaseId){
+export function unstageProjectServiceMounts(repositoryId,workloadId,releaseId,sharedMysqlEnabled=false){
  if(process.getuid()!==0)throw Error('Quota helper must run as root');
  if(!repoRe.test(repositoryId)||!uuidRe.test(workloadId))throw Error('Invalid project staging identity');
  const sources=resolveProjectServicePaths(repositoryId,releaseId);
+ const sandboxGid=Number(run('/usr/bin/id',['-g','vps-sandbox']));
  const base=path.join(stagingRoot,'projects',repositoryId,workloadId);
  const runtimeConfig=canonicalDirectory(path.join(sources.environment,'secrets','application'),'Project runtime configuration directory');
  const runtimeConfigStat=fs.lstatSync(runtimeConfig);
@@ -301,13 +428,13 @@ export function unstageProjectServiceMounts(repositoryId,workloadId,releaseId){
  const runtimeEnv=path.join(runtimeConfig,'runtime.env');
  const runtimeEnvStat=fs.lstatSync(runtimeEnv);
  if(!runtimeEnvStat.isFile()||runtimeEnvStat.isSymbolicLink()||runtimeEnvStat.uid!==0||runtimeEnvStat.gid!==sandboxGid||(runtimeEnvStat.mode&0o777)!==0o440)throw Error('Project runtime environment file has unsafe ownership or permissions');
- const targets={release:path.join(base,'release'),storage:path.join(base,'storage'),cache:path.join(base,'cache'),logs:path.join(base,'logs'),runtimeConfig:path.join(base,'runtime-config')};
- for(const key of ['runtimeConfig','logs','cache','storage','release']){
+ const targets={release:path.join(base,'release'),storage:path.join(base,'storage'),cache:path.join(base,'cache'),logs:path.join(base,'logs'),runtimeConfig:path.join(base,'runtime-config'),...(sharedMysqlEnabled?{mysqlSocket:path.join(base,'mysql-socket')}:{})};
+ for(const key of ['mysqlSocket','runtimeConfig','logs','cache','storage','release']){
   const target=targets[key];let st;try{st=fs.lstatSync(target);}catch(e){if(e.code==='ENOENT')continue;throw e;}
   if(!st.isDirectory()||st.isSymbolicLink()||fs.realpathSync(target)!==target)throw Error('Unsafe project staging target');
   if(isMountpoint(target)){
    const mountedSource=path.resolve(run('/usr/bin/findmnt',['-n','-o','FSROOT','--mountpoint',target],10000));
-   if(mountedSource!==sources[key])throw Error('Refusing to unmount a project staging target with a different source');
+   if(mountedSource!==(key==='mysqlSocket'?sharedMysqlSocketRoot:sources[key]))throw Error('Refusing to unmount a project staging target with a different source');
    run('/usr/bin/umount',['--',target],30000);
   }
   try{fs.rmdirSync(target);}catch(e){if(!['ENOENT','ENOTEMPTY','EBUSY'].includes(e.code))throw e;}
@@ -340,6 +467,7 @@ function writeProtectedSecret(file,content,sandboxGid){
 export function prepareProjectDependencySecrets(repositoryId,environmentId,mysqlEnabled,redisEnabled){
  if(process.getuid()!==0)throw Error('Project dependency secrets must be prepared by root');
  if(!repoRe.test(repositoryId)||!uuidRe.test(environmentId)||typeof mysqlEnabled!=='boolean'||typeof redisEnabled!=='boolean')throw Error('Invalid project dependency secret identity');
+ if(mysqlEnabled)throw Error('Per-project MySQL secret preparation is deprecated; use shared MySQL project preparation');
  const configured=projectEnvironmentRootForRepository(repositoryId);
  const expectedUid=Number(run('/usr/bin/id',['-u',configured.owner]));
  const expectedGid=Number(run('/usr/bin/id',['-g',configured.owner]));
@@ -477,4 +605,4 @@ export function unstageProjectBackupMounts(repositoryId,environmentId,backupId){
  return {ok:true,repositoryId,environmentId,backupId,unstaged:true};
 }
 
-if(import.meta.url==='file://'+process.argv[1]){try{const op=process.argv[2];let result;if(op==='apply'&&process.argv.length===6)result=applyWorkspaceProjectQuota(process.argv[3],process.argv[4],Number(process.argv[5]));else if(op==='stage'&&process.argv.length===6)result=stageWorkspaceMount(process.argv[3],process.argv[4],process.argv[5]);else if(op==='unstage'&&process.argv.length===6)result=unstageWorkspaceMount(process.argv[3],process.argv[4],process.argv[5]);else if(op==='apply-project'&&process.argv.length===6)result=applyProjectEnvironmentQuota(process.argv[3],process.argv[4],Number(process.argv[5]));else if(op==='stage-project'&&process.argv.length===6)result=stageProjectServiceMounts(process.argv[3],process.argv[4],process.argv[5]);else if(op==='unstage-project'&&process.argv.length===6)result=unstageProjectServiceMounts(process.argv[3],process.argv[4],process.argv[5]);else if(op==='prepare-dependencies'&&process.argv.length===7)result=prepareProjectDependencySecrets(process.argv[3],process.argv[4],process.argv[5]==='true',process.argv[6]==='true');else if(op==='stage-dependency'&&process.argv.length===6)result=stageProjectDependencyMounts(process.argv[3],process.argv[4],process.argv[5]);else if(op==='unstage-dependency'&&process.argv.length===6)result=unstageProjectDependencyMounts(process.argv[3],process.argv[4],process.argv[5]);else if(op==='stage-backup'&&process.argv.length===6)result=stageProjectBackupMounts(process.argv[3],process.argv[4],process.argv[5]);else if(op==='unstage-backup'&&process.argv.length===6)result=unstageProjectBackupMounts(process.argv[3],process.argv[4],process.argv[5]);else throw Error('Invalid quota helper operation or arguments');console.log(JSON.stringify(result));}catch(e){console.error(e.message);process.exit(1);}}
+if(import.meta.url==='file://'+process.argv[1]){try{const op=process.argv[2];let result;if(op==='apply'&&process.argv.length===6)result=applyWorkspaceProjectQuota(process.argv[3],process.argv[4],Number(process.argv[5]));else if(op==='stage'&&process.argv.length===6)result=stageWorkspaceMount(process.argv[3],process.argv[4],process.argv[5]);else if(op==='unstage'&&process.argv.length===6)result=unstageWorkspaceMount(process.argv[3],process.argv[4],process.argv[5]);else if(op==='apply-project'&&process.argv.length===6)result=applyProjectEnvironmentQuota(process.argv[3],process.argv[4],Number(process.argv[5]));else if(op==='stage-project'&&(process.argv.length===6||process.argv.length===7))result=stageProjectServiceMounts(process.argv[3],process.argv[4],process.argv[5],process.argv[6]==='true');else if(op==='unstage-project'&&(process.argv.length===6||process.argv.length===7))result=unstageProjectServiceMounts(process.argv[3],process.argv[4],process.argv[5],process.argv[6]==='true');else if(op==='prepare-shared-mysql'&&process.argv.length===3)result=ensureSharedMysqlDirectories();else if(op==='apply-shared-mysql-project-quota'&&process.argv.length===5)result={ok:true,repositoryId:process.argv[3],...applySharedMysqlProjectDatabaseQuota(process.argv[3],Number(process.argv[4]))};else if(op==='prepare-shared-mysql-project'&&process.argv.length===6)result=prepareSharedMysqlProjectSecrets(process.argv[3],process.argv[4],process.argv[5]==='true');else if(op==='prepare-dependencies'&&process.argv.length===7)result=prepareProjectDependencySecrets(process.argv[3],process.argv[4],process.argv[5]==='true',process.argv[6]==='true');else if(op==='stage-dependency'&&process.argv.length===6)result=stageProjectDependencyMounts(process.argv[3],process.argv[4],process.argv[5]);else if(op==='unstage-dependency'&&process.argv.length===6)result=unstageProjectDependencyMounts(process.argv[3],process.argv[4],process.argv[5]);else if(op==='stage-backup'&&process.argv.length===6)result=stageProjectBackupMounts(process.argv[3],process.argv[4],process.argv[5]);else if(op==='unstage-backup'&&process.argv.length===6)result=unstageProjectBackupMounts(process.argv[3],process.argv[4],process.argv[5]);else throw Error('Invalid quota helper operation or arguments');console.log(JSON.stringify(result));}catch(e){console.error(e.message);process.exit(1);}}

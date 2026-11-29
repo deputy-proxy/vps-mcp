@@ -7,7 +7,7 @@ export type ServiceProfileReadiness = "definition-only" | "deployable";
 export type ServiceProfileResourceVector = { cpuMilli: number; memoryMiB: number; pids: number; diskMiB: number };
 export function serviceProfileReservationResources(profile: Pick<ServiceProfile, "resources" | "dependencies">, enabledDependencies?: readonly string[]): ServiceProfileResourceVector {
   const enabled = enabledDependencies === undefined ? null : new Set(enabledDependencies);
-  return profile.dependencies.filter((dependency) => enabled === null || enabled.has(dependency.name)).reduce((total, dependency) => ({
+  return profile.dependencies.filter((dependency) => dependency.scope !== "shared" && (enabled === null || enabled.has(dependency.name))).reduce((total, dependency) => ({
     cpuMilli: total.cpuMilli + dependency.resources.cpuMilli,
     memoryMiB: total.memoryMiB + dependency.resources.memoryMiB,
     pids: total.pids + dependency.resources.pids,
@@ -33,7 +33,7 @@ export type ServiceProfile = {
   };
   healthChecks: Array<{ name: string; type: "tcp" | "http" | "process"; target: string; intervalSeconds: number; timeoutSeconds: number }>;
   mounts: Array<{ name: string; source: "project-storage" | "project-cache" | "project-logs"; target: string; readOnly: boolean }>;
-  dependencies: Array<{ name: "mysql" | "redis"; version: string; required: boolean; imageDigest: string | null; resources: ServiceProfileResourceVector; credentialMode: "mounted-secret-file"; isolation: "project-private-network-and-instance"; restartPolicy?: "no" | "unless-stopped" }>;
+  dependencies: Array<{ name: "mysql" | "redis"; version: string; required: boolean; imageDigest: string | null; resources: ServiceProfileResourceVector; scope?: "project" | "shared"; databaseQuotaMiB?: number; maxConnections?: number; credentialMode: "mounted-secret-file" | "project-database-user"; isolation: "project-private-network-and-instance" | "shared-service-unix-socket"; restartPolicy?: "no" | "unless-stopped" }>;
   resources: ServiceProfileResourceVector;
   restartPolicy: "no" | "always" | "unless-stopped";
   deployment: {
@@ -154,6 +154,19 @@ laravelPhpV4.dependencies = laravelPhpV4.dependencies.map((dependency) => depend
   : { ...dependency, version: "8.10.3", imageDigest: "dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae", restartPolicy: "no" });
 PROFILES.push(laravelPhpV4);
 
+// Laravel v5 changes MySQL to one VPS-level service with per-project databases.
+// Shared MySQL resources are reserved once globally, never per project.
+const laravelPhpV5 = structuredClone(laravelPhpV4);
+laravelPhpV5.version = 5;
+laravelPhpV5.displayName = "Laravel / PHP 8.4 (shared MySQL, optional Redis)";
+laravelPhpV5.readiness = "definition-only";
+laravelPhpV5.dependencies = laravelPhpV5.dependencies.map((dependency) => {
+  if (dependency.name !== "mysql") return { ...dependency, scope: "project", isolation: "project-private-network-and-instance" };
+  const { restartPolicy: _restartPolicy, ...sharedDependency } = dependency;
+  return { ...sharedDependency, scope: "shared", credentialMode: "project-database-user", isolation: "shared-service-unix-socket", databaseQuotaMiB: 1536, maxConnections: 12, resources: { cpuMilli: 0, memoryMiB: 0, pids: 0, diskMiB: 0 } };
+});
+PROFILES.push(laravelPhpV5);
+
 // This profile exercises the persistent project-service runtime without
 // enabling Laravel's MySQL/Redis dependency contract. It is intentionally
 // restricted to the disposable VPS acceptance repository.
@@ -204,7 +217,7 @@ PROFILES.push({
   version: 1,
   displayName: "Project dependency acceptance (MySQL only)",
   family: "php",
-  readiness: "deployable",
+  readiness: "definition-only",
   acceptanceRepositoryIds: [
     "deputy-proxy-vps-mcp-isolation-a-947747feeb",
     "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
@@ -237,6 +250,30 @@ PROFILES.push({
   },
   backup: { includes: ["project-database", "project-storage"], restoreRequiresIdentityMatch: true },
 });
+
+// Version 2 replaces the obsolete per-project MySQL container with the shared
+// VPS service. Redis is separately optional so acceptance A can omit it while
+// acceptance B exercises its enabled lifecycle.
+const projectDependencyAcceptanceV2 = structuredClone(PROFILES[PROFILES.length - 1]!);
+projectDependencyAcceptanceV2.version = 2;
+projectDependencyAcceptanceV2.displayName = "Shared infrastructure acceptance (MySQL shared, Redis optional)";
+projectDependencyAcceptanceV2.readiness = "deployable";
+projectDependencyAcceptanceV2.dependencies = [
+  {
+    name: "mysql", version: "8.4.13", required: true,
+    imageDigest: "dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1",
+    resources: { cpuMilli: 0, memoryMiB: 0, pids: 0, diskMiB: 0 }, scope: "shared",
+    databaseQuotaMiB: 1536, maxConnections: 12,
+    credentialMode: "project-database-user", isolation: "shared-service-unix-socket",
+  },
+  {
+    name: "redis", version: "8.10.3", required: false,
+    imageDigest: "dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae",
+    resources: { cpuMilli: 200, memoryMiB: 256, pids: 64, diskMiB: 1024 }, scope: "project",
+    credentialMode: "mounted-secret-file", isolation: "project-private-network-and-instance", restartPolicy: "no",
+  },
+];
+PROFILES.push(projectDependencyAcceptanceV2);
 
 const lifecycleRoot = path.join(config.dataDir, "service-profiles");
 const lifecycleFile = path.join(lifecycleRoot, "lifecycle.json");
@@ -334,6 +371,13 @@ export function listServiceProfiles(input: { includeDefinitionOnly?: boolean } =
   return { count: profiles.length, profiles };
 }
 
+export function getLatestServiceProfileVersion(profileId: string): number {
+  if (!/^[a-z][a-z0-9-]{1,63}$/.test(profileId)) throw new Error("Invalid project environment profile ID");
+  const versions = PROFILES.filter((item) => item.id === profileId).map((item) => item.version);
+  if (versions.length === 0) throw new Error(`Unknown project environment profile '${profileId}'`);
+  return Math.max(...versions);
+}
+
 export function getServiceProfile(profileId: string, version = 1): ServiceProfile {
   if (!/^[a-z][a-z0-9-]{1,63}$/.test(profileId)) throw new Error("Invalid project environment profile ID");
   if (!Number.isSafeInteger(version) || version < 1) throw new Error("Profile version must be a positive integer");
@@ -363,7 +407,23 @@ export function assertServiceProfileDeployable(profile: ServiceProfile): void {
     if (!dependency.imageDigest || !/^[a-z0-9][a-z0-9._/:+-]{0,180}@sha256:[a-f0-9]{64}$/.test(dependency.imageDigest)) {
       throw new Error(`Project environment dependency '${dependency.name}' must pin an immutable image digest before provisioning`);
     }
-    if (profile.version >= 4 && dependency.restartPolicy !== "no") throw new Error(`Project environment dependency '${dependency.name}' must use restart=no so ordered recovery controls startup`);
+  }
+  if (profile.id === "laravel-php" && profile.version < 5
+    && profile.dependencies.some((dependency) => dependency.name === "mysql" && dependency.scope !== "shared")) {
+    throw new Error("Legacy Laravel profiles with per-project MySQL instances cannot be provisioned; use laravel-php@5 with shared MySQL");
+  }
+  for (const dependency of profile.dependencies) {
+    if (dependency.scope === "shared") {
+      if (dependency.name !== "mysql" || dependency.imageDigest !== "dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1" || dependency.credentialMode !== "project-database-user"
+        || dependency.isolation !== "shared-service-unix-socket"
+        || dependency.databaseQuotaMiB !== 1536 || dependency.maxConnections !== 12
+        || Object.values(dependency.resources).some((value) => value !== 0)) {
+        throw new Error(`Shared project dependency '${dependency.name}' does not satisfy the shared-service contract`);
+      }
+      continue;
+    }
+    if (profile.version >= 4 && dependency.restartPolicy !== "no") throw new Error(`Project environment dependency '${dependency.name}' must use restart=no so ordered runtime recovery controls startup`);
+    if (dependency.name === "redis" && dependency.imageDigest !== "dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae") throw new Error("Redis dependency image is not on the approved immutable digest allowlist");
     if (dependency.credentialMode !== "mounted-secret-file" || dependency.isolation !== "project-private-network-and-instance") {
       throw new Error(`Project environment dependency '${dependency.name}' does not satisfy the isolation contract`);
     }

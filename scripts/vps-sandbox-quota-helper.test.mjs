@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isMountpoint, projectRuntimeAclPlan, resolveProjectServicePaths } from './vps-sandbox-quota-helper.mjs';
+import { isMountpoint, projectRuntimeAclPlan, resolveProjectServicePaths, validateSharedMysqlQuotaSize } from './vps-sandbox-quota-helper.mjs';
 
 const repositoryId = 'deputy-proxy-vps-mcp';
 const releaseId = '134e5321-b4d7-4d4f-be92-ce56a984adaa';
@@ -117,5 +117,17 @@ describe('canonical project-service mount source resolution', () => {
     await fs.mkdir(path.join(root, 'outside'));
     await fs.symlink(path.join(root, 'outside'), path.join(environment, 'releases', releaseId));
     expect(() => resolveProjectServicePaths(repositoryId, releaseId)).toThrow('canonical real directory');
+  });
+});
+
+describe('shared MySQL disk quota bounds', () => {
+  it('accepts the service data quota and per-project database quotas', () => {
+    expect(validateSharedMysqlQuotaSize(20480)).toBe(20480);
+    expect(validateSharedMysqlQuotaSize(1536)).toBe(1536);
+  });
+  it('rejects unsafe or unbounded quota requests', () => {
+    expect(() => validateSharedMysqlQuotaSize(127)).toThrow('between 128 and 102400');
+    expect(() => validateSharedMysqlQuotaSize(102401)).toThrow('between 128 and 102400');
+    expect(() => validateSharedMysqlQuotaSize(20480.5)).toThrow('between 128 and 102400');
   });
 });

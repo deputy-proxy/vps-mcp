@@ -114,6 +114,7 @@ install -d -o root -g vps-sandbox -m 0750 /var/lib/vps-sandbox-mounts
 install -o root -g root -m 0755 "${SCRIPT_DIR}/vps-sandbox-runtime.mjs" "${LIBEXEC}/vps-sandbox-runtime.mjs"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/project-pod.mjs" "${LIBEXEC}/project-pod.mjs"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/project-dependency.mjs" "${LIBEXEC}/project-dependency.mjs"
+install -o root -g root -m 0644 "${SCRIPT_DIR}/shared-project-services.mjs" "${LIBEXEC}/shared-project-services.mjs"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/project-backup.mjs" "${LIBEXEC}/project-backup.mjs"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/executions.mjs" "${LIBEXEC}/executions.mjs"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/secret-redaction.mjs" "${LIBEXEC}/secret-redaction.mjs"
