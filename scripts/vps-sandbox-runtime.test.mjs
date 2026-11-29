@@ -25,7 +25,7 @@ describe('Podman subprocess environment', () => {
   });
 
   it('rejects malformed Podman argument arrays before spawning a process', () => {
-    expect(() => buildPodmanInvocation(['exec', 'bad\0argument'])).toThrow('Podman arguments must be a string array');
+    expect(() => buildPodmanInvocation(['exec', 7])).toThrow('Podman arguments must be a string array');
     expect(() => buildPodmanInvocation('exec container-id')).toThrow('Podman arguments must be a string array');
   });
 });

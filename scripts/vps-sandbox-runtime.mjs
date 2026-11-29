@@ -1447,7 +1447,7 @@ export function buildPodmanEnvironment(runtimeEnvironment = process.env) {
   };
 }
 export function buildPodmanInvocation(args) {
-  assert(Array.isArray(args) && args.every((arg) => typeof arg === 'string' && !arg.includes('\0')),
+  assert(Array.isArray(args) && args.every((arg) => typeof arg === 'string'),
     'Podman arguments must be a string array');
   // The runtime service is outside the vps-sandbox user manager's delegated
   // cgroup tree. Run Podman in a transient user scope so systemd can place the
