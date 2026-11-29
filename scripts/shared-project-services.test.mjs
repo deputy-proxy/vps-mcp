@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import {
+  SHARED_MYSQL_SERVICE,
+  buildSharedMySqlCreateArgs,
+  assertSharedProjectDatabaseDump,
+  sharedMySqlBootRecoveryAction,
+  sharedProjectDatabaseIdentity,
+  sharedProjectDatabaseProvisionSql,
+  sharedProjectDatabaseRevokeSql,
+  sharedProjectDatabaseRetireSql,
+  validateSharedMySqlInspection,
+} from './shared-project-services.mjs';
+
+const repositoryId = 'deputy-proxy-vps-mcp-isolation-a-947747feeb';
+const password = 'A'.repeat(43);
+
+describe('shared project MySQL service contract', () => {
+  it('derives stable, distinct database identities without exposing repository names', () => {
+    const first = sharedProjectDatabaseIdentity(repositoryId);
+    const second = sharedProjectDatabaseIdentity('deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0');
+    expect(first.database).toMatch(/^project_[a-f0-9]{24}$/);
+    expect(first.username).toBe(first.database);
+    expect(first).not.toEqual(second);
+    expect(sharedProjectDatabaseIdentity(repositoryId)).toEqual(first);
+  });
+
+  it('creates a least-privilege project database grant and never grants global privileges', () => {
+    const sql = sharedProjectDatabaseProvisionSql(repositoryId, password);
+    const identity = sharedProjectDatabaseIdentity(repositoryId);
+    expect(sql).toContain(`CREATE DATABASE IF NOT EXISTS \`${identity.database}\``);
+    expect(sql).toContain(`GRANT ALL PRIVILEGES ON \`${identity.database}\`.* TO '${identity.username}'@'localhost'`);
+    expect(sql).toContain('REVOKE ALL PRIVILEGES, GRANT OPTION');
+    expect(sql).toContain('WITH MAX_USER_CONNECTIONS 12');
+    expect(sql).not.toMatch(/GRANT ALL PRIVILEGES ON \*\.\*/);
+    expect(() => sharedProjectDatabaseProvisionSql(repositoryId, "bad' OR 1=1 --")).toThrow('Invalid generated MySQL credential');
+  });
+
+  it('revokes only the selected project database identity and database', () => {
+    const sql = sharedProjectDatabaseRevokeSql(repositoryId);
+    const identity = sharedProjectDatabaseIdentity(repositoryId);
+    expect(sql).toContain(`DROP USER IF EXISTS '${identity.username}'@'localhost'`);
+    expect(sql).not.toContain('DROP DATABASE');
+    const retired = sharedProjectDatabaseRetireSql(repositoryId);
+    expect(retired).toContain(`DROP DATABASE IF EXISTS \`${identity.database}\``);
+  });
+
+  it('accepts only a project-scoped SQL dump and rejects another database identity', () => {
+    const database = sharedProjectDatabaseIdentity(repositoryId).database;
+    const dump = `DROP DATABASE IF EXISTS \`${database}\`;\nCREATE DATABASE IF NOT EXISTS \`${database}\`;\nUSE \`${database}\`;\n`;
+    expect(assertSharedProjectDatabaseDump(dump, repositoryId).database).toBe(database);
+    expect(() => assertSharedProjectDatabaseDump(dump.replaceAll(database, 'project_other'), repositoryId)).toThrow('outside the owning project');
+    expect(() => assertSharedProjectDatabaseDump(dump + 'USE \`project_other\`;\n', repositoryId)).toThrow('outside the owning project');
+  });
+
+  it('builds a networkless, non-root, read-only shared MySQL container with a Unix socket', () => {
+    const args = buildSharedMySqlCreateArgs({});
+    expect(args).toContain('--network=none');
+    expect(args).toContain('--read-only');
+    expect(args).toContain('--cap-drop=ALL');
+    expect(args).toContain('--skip-networking');
+    expect(args).toContain('--skip-name-resolve');
+    expect(args).toContain('--local-infile=0');
+    expect(args).toContain('--max-connections=180');
+    expect(args).toContain('--socket=' + SHARED_MYSQL_SERVICE.socketPath);
+    expect(args).not.toContain('--publish');
+    expect(args.join(' ')).toContain('MYSQL_ROOT_PASSWORD_FILE=/run/secrets/mysql-root-password');
+  });
+
+  it('rejects any shared MySQL runtime that exposes networking or weakens the container contract', () => {
+    const base = {
+      Id: 'a'.repeat(64),
+      Config: {
+        Image: SHARED_MYSQL_SERVICE.image,
+        Cmd: ['mysqld', '--skip-networking', '--skip-name-resolve', '--local-infile=0', '--max-connections=180', '--socket=' + SHARED_MYSQL_SERVICE.socketPath],
+        Labels: {
+          'io.cr8or.vps-mcp.type': 'shared-service',
+          'io.cr8or.vps-mcp.repository': 'vps-shared-services',
+          'io.cr8or.vps-mcp.service': SHARED_MYSQL_SERVICE.id,
+          'io.cr8or.vps-mcp.workload': SHARED_MYSQL_SERVICE.workloadId,
+        },
+      },
+      HostConfig: {
+        NetworkMode: 'none', ReadonlyRootfs: true, Privileged: false,
+        SecurityOpt: ['no-new-privileges'], CapDrop: ['ALL'], RestartPolicy: { Name: 'no' },
+      },
+      Mounts: [
+        { Type: 'bind', Source: SHARED_MYSQL_SERVICE.hostDataRoot, Destination: '/var/lib/mysql', RW: true },
+        { Type: 'bind', Source: SHARED_MYSQL_SERVICE.hostSocketRoot, Destination: '/run/shared-mysql', RW: true },
+        { Type: 'bind', Source: SHARED_MYSQL_SERVICE.hostSecretsRoot + '/mysql-root-password', Destination: '/run/secrets/mysql-root-password', RW: false },
+        { Type: 'bind', Source: SHARED_MYSQL_SERVICE.hostSecretsRoot + '/mysql-root.cnf', Destination: '/run/secrets/mysql-root.cnf', RW: false },
+      ],
+      State: { Status: 'running' },
+    };
+    expect(validateSharedMySqlInspection(base).state).toBe('running');
+    expect(() => validateSharedMySqlInspection({ ...base, HostConfig: { ...base.HostConfig, NetworkMode: 'bridge' } })).toThrow('must not have a network interface');
+    expect(() => validateSharedMySqlInspection({ ...base, Config: { ...base.Config, Cmd: ['mysqld'] } })).toThrow('server network, local-file and connection hardening flags are invalid');
+  });
+
+  it('keeps shared service recovery separate from project lifecycle', () => {
+    const record = { workloadType: 'shared-service', serviceId: SHARED_MYSQL_SERVICE.id, status: 'running', desiredState: 'running' };
+    expect(sharedMySqlBootRecoveryAction(record, 'running')).toBe('verify');
+    expect(sharedMySqlBootRecoveryAction(record, 'exited')).toBe('start');
+    expect(sharedMySqlBootRecoveryAction({ ...record, desiredState: 'stopped' }, 'running')).toBe('stop');
+    expect(sharedMySqlBootRecoveryAction(record, 'missing')).toBe('operator-review');
+    expect(sharedMySqlBootRecoveryAction({ ...record, status: 'creating', runtimeId: null }, 'missing')).toBe('start');
+  });
+});
