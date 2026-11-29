@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   APPROVED_PROJECT_DEPENDENCY_IMAGES,
@@ -189,5 +190,16 @@ describe('two-repository dependency acceptance selection', () => {
     ]);
     expect(result.unauthorizedRepositoryIds).toEqual([]);
     expect(result.missingRepositoryIds).toEqual([repositoryA]);
+  });
+});
+
+
+describe('rootless runtime dependency acceptance ordering', () => {
+  it('checks the task network namespace before removing the task acceptance container', () => {
+    const source = fs.readFileSync(new URL('./rootless-runtime-acceptance.mjs', import.meta.url), 'utf8');
+    const dependencyCheck = source.indexOf('projectDependencyAcceptance(name);');
+    const containerRemoval = source.indexOf("run(['rm', '--force', name]);");
+    expect(dependencyCheck).toBeGreaterThanOrEqual(0);
+    expect(containerRemoval).toBeGreaterThan(dependencyCheck);
   });
 });

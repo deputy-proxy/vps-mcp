@@ -290,12 +290,14 @@ function main() {
     run(['exec', name, 'sh', '-c', 'printf execution-log-proof > /run/vps-mcp-executions/acceptance.log']);
     add('execution-log-mount-writable', readFileSync(executionLogHostFile, 'utf8') === 'execution-log-proof', 'container writes to its dedicated host-backed execution log mount');
 
+    // Keep the task container alive while checking that its network namespace
+    // is distinct from both project-private dependency namespaces.
+    projectDependencyAcceptance(name);
+
     run(['rm', '--force', name]);
     containerCreated = false;
     add('container-stop-remove', true, 'acceptance container stopped and removed');
     add('execution-log-persistence', readFileSync(executionLogHostFile, 'utf8') === 'execution-log-proof', 'execution log remains on the host after container removal');
-
-    projectDependencyAcceptance(name);
 
     const writableFile = join(workspace, 'rw-proof.txt');
     run(['run', '--cgroup-parent', CGROUP_PARENT, '--rm', '--pull=missing', '--network=none', '--read-only',
