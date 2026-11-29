@@ -82,6 +82,14 @@ export function validateSandboxRuntimeRequest(request: SandboxRuntimeRequest): v
     if (!UUID.test(request.leaseId)) throw new Error('Invalid workspace write lease ID');
     return;
   }
+  if (request.operation === 'project-dependency.prepare-secrets') {
+    if (!REPOSITORY_ID.test(request.repositoryId)) throw new Error('Invalid project dependency repository ID');
+    if (!UUID.test(request.environmentId)) throw new Error('Invalid project dependency environment ID');
+    if (typeof request.mysqlEnabled !== 'boolean' || typeof request.redisEnabled !== 'boolean') {
+      throw new Error('Dependency enabled flags must be booleans');
+    }
+    return;
+  }
   if (request.operation === 'audit.list') {
     if (request.limit !== undefined && (!Number.isInteger(request.limit) || request.limit < 1 || request.limit > 500)) throw new Error('limit must be between 1 and 500');
     return;
