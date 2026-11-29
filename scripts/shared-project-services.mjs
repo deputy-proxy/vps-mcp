@@ -116,8 +116,18 @@ export function buildSharedMySqlCreateArgs(input) {
     '--mount', 'type=bind,src=' + path.join(paths.secrets, 'mysql-root-password') + ',dst=/run/secrets/mysql-root-password,ro,nosuid,nodev',
     '--mount', 'type=bind,src=' + path.join(paths.secrets, 'mysql-root.cnf') + ',dst=/run/secrets/mysql-root.cnf,ro,nosuid,nodev',
     '--env', 'MYSQL_ROOT_PASSWORD_FILE=/run/secrets/mysql-root-password',
-    image, 'mysqld', '--skip-networking', '--socket=' + SHARED_MYSQL_SERVICE.socketPath,
-    '--datadir=/var/lib/mysql', '--pid-file=/run/mysqld/mysqld.pid', '--innodb-file-per-table=ON', '--max-connections=180', '--innodb-buffer-pool-size=512M', '--skip-log-bin', '--skip-name-resolve', '--local-infile=0',
+    '--env', 'MYSQL_OPTIONS=' + [
+      '--skip-networking',
+      '--socket=' + SHARED_MYSQL_SERVICE.socketPath,
+      '--pid-file=/run/mysqld/mysqld.pid',
+      '--innodb-file-per-table=ON',
+      '--max-connections=180',
+      '--innodb-buffer-pool-size=512M',
+      '--skip-log-bin',
+      '--skip-name-resolve',
+      '--local-infile=0',
+    ].join(' '),
+    image, 'mysqld',
   ];
 }
 
@@ -145,9 +155,15 @@ export function validateSharedMySqlInspection(value, expected = {}) {
   'Shared MySQL container security contract is invalid');
   assert(item.HostConfig?.RestartPolicy?.Name === 'no', 'Shared MySQL restart policy must be controlled by ordered service recovery');
   const serverCommand = item.Config?.Cmd ?? [];
-  assert(serverCommand.includes('--skip-networking') && serverCommand.includes('--skip-name-resolve')
-    && serverCommand.includes('--local-infile=0') && serverCommand.includes('--max-connections=180'),
-  'Shared MySQL server network, local-file and connection hardening flags are invalid');
+  const mysqlOptionsEntry = (item.Config?.Env ?? []).find((entry) => entry.startsWith('MYSQL_OPTIONS='));
+  const mysqlOptions = mysqlOptionsEntry ? mysqlOptionsEntry.slice('MYSQL_OPTIONS='.length).split(/\\s+/).filter(Boolean) : [];
+  assert(serverCommand.length === 1 && serverCommand[0] === 'mysqld'
+    && mysqlOptions.includes('--skip-networking')
+    && mysqlOptions.includes('--socket=' + SHARED_MYSQL_SERVICE.socketPath)
+    && mysqlOptions.includes('--skip-name-resolve')
+    && mysqlOptions.includes('--local-infile=0')
+    && mysqlOptions.includes('--max-connections=180'),
+  'Shared MySQL server entrypoint options do not enforce the approved Unix-socket-only configuration');
   assert(!item.HostConfig?.PortBindings || Object.values(item.HostConfig.PortBindings).every((ports) => !Array.isArray(ports) || ports.length === 0),
     'Shared MySQL must not publish network ports');
   const binds = (item.Mounts ?? []).filter((mount) => mount.Type === 'bind');
