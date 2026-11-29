@@ -20,7 +20,7 @@ const pod = {
     'io.cr8or.vps-mcp.network-policy': 'project-private-no-egress',
   },
   CreateInfra: true, InfraContainerID: 'b'.repeat(64),
-  SharedNamespaces: ['net'], CgroupParent: '/system.slice/vps-sandbox-runtime.service',
+  SharedNamespaces: ['net'], CgroupParent: 'vps-sandbox-workloads.slice',
   InfraConfig: { HostNetwork: false, PortBindings: {} },
   RestartPolicy: 'unless-stopped', State: 'Created', Containers: [],
 };
@@ -33,6 +33,16 @@ describe('project-private Podman pod contract', () => {
     expect(installer).toContain('project-backup.mjs');
     expect(installer).toContain('${LIBEXEC}/project-pod.mjs');
     expect(installer).toContain('export VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON=');
+    expect(installer).toContain('vps-sandbox-workloads.slice');
+    expect(installer).toContain('VPS_SANDBOX_GLOBAL_CPU_MILLI');
+    expect(installer).toContain('VPS_SANDBOX_GLOBAL_MEMORY_MIB');
+    expect(installer).toContain('systemctl --user start vps-sandbox-workloads.slice');
+    expect(installer).toContain('systemctl --user set-property --runtime vps.slice CPUWeight=100');
+    expect(installer).toContain('CPUQuota=${CPU_QUOTA}');
+    const workloadSlice = fs.readFileSync(path.join(process.cwd(), 'systemd/user/vps-sandbox-workloads.slice.in'), 'utf8');
+    expect(workloadSlice).toContain('CPUQuota=@@CPU_QUOTA@@');
+    expect(workloadSlice).toContain('MemoryMax=@@MEMORY_MAX@@');
+    expect(workloadSlice).toContain('TasksMax=@@GLOBAL_PIDS@@');
   });
 
   it('derives stable, repository-specific pod names', () => {
@@ -48,6 +58,7 @@ describe('project-private Podman pod contract', () => {
     expect(args).toContain('--infra=true');
     expect(args).toContain('--restart=unless-stopped');
     expect(args).toContain('--cgroup-parent');
+    expect(args).toContain('vps-sandbox-workloads.slice');
     expect(args).not.toContain('--publish');
     expect(args).not.toContain('--network=host');
   });

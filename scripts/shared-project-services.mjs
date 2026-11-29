@@ -98,7 +98,7 @@ export function buildSharedMySqlCreateArgs(input) {
   const id = input.workloadId ?? SHARED_MYSQL_SERVICE.workloadId;
   assert(UUID.test(id) && id === SHARED_MYSQL_SERVICE.workloadId, 'Shared MySQL workload identity is invalid');
   return [
-    'create', '--pull=never', '--cgroup-parent=/system.slice/vps-sandbox-runtime.service', '--name', 'vps-shared-mysql',
+    'create', '--pull=never', '--cgroup-parent=vps-sandbox-workloads.slice', '--name', 'vps-shared-mysql',
     '--label', 'io.cr8or.vps-mcp.managed=true',
     '--label', 'io.cr8or.vps-mcp.type=shared-service',
     '--label', 'io.cr8or.vps-mcp.repository=vps-shared-services',

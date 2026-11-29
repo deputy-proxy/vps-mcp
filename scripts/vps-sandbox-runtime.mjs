@@ -35,7 +35,7 @@ const MAINTENANCE_FILE = '/var/lib/vps-sandbox/maintenance.json';
 const WORKSPACE_WRITE_LEASE_ROOT = '/var/lib/vps-sandbox/operations/workspace-write-leases';
 const WORKSPACE_WRITE_LEASE_TTL_MS = 30_000;
 const PODMAN = '/usr/bin/podman';
-const CGROUP_PARENT = '/system.slice/vps-sandbox-runtime.service';
+const CGROUP_PARENT = 'vps-sandbox-workloads.slice';
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -1424,7 +1424,7 @@ export function buildPodmanEnvironment(runtimeEnvironment = process.env) {
   };
 }
 async function runPodman(args, timeout = DEFAULT_TIMEOUT_MS, maxBuffer = MAX_RESPONSE_BYTES) {
-  const { stdout, stderr } = await execFileAsync(PODMAN, ['--cgroup-manager=cgroupfs', ...args], {
+  const { stdout, stderr } = await execFileAsync(PODMAN, ['--cgroup-manager=systemd', ...args], {
     encoding: 'utf8', timeout, maxBuffer,
     env: buildPodmanEnvironment(),
   });
@@ -3313,7 +3313,7 @@ export function assertTaskWorkspaceWritable(record) {
 
 async function runPodmanWithInput(args, input, timeout = DEFAULT_TIMEOUT_MS, maxBuffer = MAX_RESPONSE_BYTES) {
   return await new Promise((resolve, reject) => {
-    const child = execFile(PODMAN, ['--cgroup-manager=cgroupfs', ...args], {
+    const child = execFile(PODMAN, ['--cgroup-manager=systemd', ...args], {
       encoding: 'utf8', timeout, maxBuffer,
       env: {
         PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',

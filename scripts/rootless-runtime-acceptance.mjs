@@ -23,7 +23,7 @@ const skip = (id, detail) => {
   console.log(`SKIP  ${id}: ${detail}`);
 };
 function run(args, options = {}) {
-  return execFileSync(PODMAN, ['--cgroup-manager=cgroupfs', ...args], {
+  return execFileSync(PODMAN, ['--cgroup-manager=systemd', ...args], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, ...options,
   }).trim();
 }
@@ -32,7 +32,7 @@ function inspect(name) {
 }
 function inspectPod(name) { return JSON.parse(run(['pod', 'inspect', name]))[0]; }
 function runInput(args, input) {
-  return execFileSync(PODMAN, ['--cgroup-manager=cgroupfs', ...args], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], timeout: 120_000 }).trim();
+  return execFileSync(PODMAN, ['--cgroup-manager=systemd', ...args], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], timeout: 120_000 }).trim();
 }
 function runInputResult(args, input) {
   try { return { exitCode: 0, stdout: runInput(args, input), stderr: '' }; }
@@ -78,6 +78,13 @@ function phpDatabaseIsolationProbe(containerId, otherDatabase, marker) {
 function accessDenied(path, mode) {
   try { accessSync(path, mode); return false; } catch { return true; }
 }
+function isInDedicatedWorkloadSlice(container) {
+  const cgroupPath = container?.State?.CgroupPath ?? container?.CgroupPath;
+  if (typeof cgroupPath !== 'string' || cgroupPath.length === 0) return false;
+  const normalized = cgroupPath.startsWith('/') ? cgroupPath : `/${cgroupPath}`;
+  const expected = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-sandbox.slice/vps-sandbox-workloads.slice/`;
+  return normalized.startsWith(expected);
+}
 function projectDependencyAcceptance(taskContainerName) {
   const records = workloadRecords();
   const selection = selectProjectDependencyAcceptanceProjects(records);
@@ -110,6 +117,8 @@ function projectDependencyAcceptance(taskContainerName) {
 
   const mysqlContainer = inspect(sharedMysqlRecord.runtimeId);
   const mysqlIdentity = validateSharedMySqlInspection(mysqlContainer);
+  add('shared-mysql-dedicated-workload-slice', isInDedicatedWorkloadSlice(mysqlContainer),
+    `CgroupPath=${mysqlContainer.State?.CgroupPath ?? 'unavailable'}`);
   const mysqlHost = mysqlContainer.HostConfig ?? {};
   const serviceLimits = Number(mysqlHost.Memory) === SHARED_MYSQL_SERVICE.resources.memoryMiB * 1024 * 1024
     && Number(mysqlHost.MemorySwap) === SHARED_MYSQL_SERVICE.resources.memoryMiB * 1024 * 1024
@@ -159,10 +168,14 @@ function projectDependencyAcceptance(taskContainerName) {
   const podNameB = projectPodName(projectB.repositoryId);
   const podA = validateProjectPodInspection(inspectPod(podNameA), projectA.repositoryId);
   const podB = validateProjectPodInspection(inspectPod(podNameB), projectB.repositoryId);
+  const podInfraA = inspect(podA.infraContainerId);
+  const podInfraB = inspect(podB.infraContainerId);
+  add('project-pods-dedicated-workload-slice', isInDedicatedWorkloadSlice(podInfraA) && isInDedicatedWorkloadSlice(podInfraB),
+    `project A=${podInfraA.State?.CgroupPath ?? 'unavailable'}; project B=${podInfraB.State?.CgroupPath ?? 'unavailable'}`);
   const redisContainerB = redisB ? inspect(redisB.runtimeId) : null;
   add('redis-only-in-project-b-pod', Boolean(redisContainerB)
-    && networkNamespace(redisContainerB) === networkNamespace(inspect(podB.infraContainerId))
-    && networkNamespace(redisContainerB) !== networkNamespace(inspect(podA.infraContainerId)),
+    && networkNamespace(redisContainerB) === networkNamespace(podInfraB)
+    && networkNamespace(redisContainerB) !== networkNamespace(podInfraA),
     'project B Redis shares only project B pod network namespace and is not reachable from project A');
   add('distinct-project-pod-identities', podA.id !== podB.id && podA.name !== podB.name,
     `project A pod=${podA.name}; project B pod=${podB.name}`);
@@ -172,6 +185,10 @@ function projectDependencyAcceptance(taskContainerName) {
   const phpFpmHealth = (runtimeId) => run(['exec', '--user', '10001:10001', runtimeId, 'php', '-r', "$s=@fsockopen('127.0.0.1',9000,$e,$m,2); if(!is_resource($s)){exit(1);} fclose($s); echo 'php-fpm=healthy';"]) === 'php-fpm=healthy';
   add('project-app-health', phpFpmHealth(projectA.runtimeId) && phpFpmHealth(projectB.runtimeId),
     'both isolated PHP-FPM workloads pass their in-container health probes');
+  add('project-apps-dedicated-workload-slice', isInDedicatedWorkloadSlice(appA) && isInDedicatedWorkloadSlice(appB),
+    `project A=${appA.State?.CgroupPath ?? 'unavailable'}; project B=${appB.State?.CgroupPath ?? 'unavailable'}`);
+  if (redisContainerB) add('project-redis-dedicated-workload-slice', isInDedicatedWorkloadSlice(redisContainerB),
+    `project B Redis=${redisContainerB.State?.CgroupPath ?? 'unavailable'}`);
   validateProjectPodMemberInspection(appA, podA);
   validateProjectPodMemberInspection(appB, podB);
   const appSecurity = (container, record) => container.Config?.Image === record.image
@@ -229,13 +246,11 @@ function projectDependencyAcceptance(taskContainerName) {
   const socketSourceB = socketB ? run(['/usr/bin/findmnt', '-n', '-o', 'FSROOT', '--mountpoint', socketB.Source]) : '';
   add('read-only-shared-mysql-socket-mounts', Boolean(socketA && socketB && socketSourceA === socketSourceB),
     'both applications receive read-only mounts of the same shared Unix socket directory');
-  add('project-private-network-isolation', networkNamespace(inspect(podA.infraContainerId)) !== networkNamespace(inspect(podB.infraContainerId)),
+  add('project-private-network-isolation', networkNamespace(podInfraA) !== networkNamespace(podInfraB),
     'application pods retain separate network namespaces; MySQL is not joined to either pod');
 
   const taskContainer = inspect(taskContainerName);
   const taskNamespace = networkNamespace(taskContainer);
-  const podInfraA = inspect(podA.infraContainerId);
-  const podInfraB = inspect(podB.infraContainerId);
   const namespaceA = networkNamespace(podInfraA);
   const namespaceB = networkNamespace(podInfraB);
   const mysqlNamespace = networkNamespace(mysqlContainer);
@@ -301,8 +316,8 @@ function main() {
     process.exit(77);
   }
 
-  if (!/^\/system\.slice\/vps-sandboxctl-acceptance-[0-9]+\.service$/.test(CGROUP_PARENT)) {
-    console.error('Acceptance suite requires an authenticated delegated system-service cgroup parent.');
+  if (CGROUP_PARENT !== 'vps-sandbox-workloads.slice') {
+    console.error('Acceptance suite requires the fixed dedicated workload slice parent.');
     process.exit(77);
   }
 
@@ -362,6 +377,8 @@ function main() {
     add('cpu-limit-enforced', limitValues.cpu === '50000 100000', `cpu.max=${limitValues.cpu ?? 'unavailable'}`);
     add('memory-limit-enforced', limitValues.memory === '134217728', `memory.max=${limitValues.memory ?? 'unavailable'}`);
     add('pid-limit-enforced', limitValues.pids === '64', `pids.max=${limitValues.pids ?? 'unavailable'}`);
+    const containerCgroupPath = run(['inspect', '--format', '{{.State.CgroupPath}}', name]);
+    add('container-dedicated-workload-slice', isInDedicatedWorkloadSlice(inspect(name)), `CgroupPath=${containerCgroupPath}`);
     add('container-effective-capabilities-empty', Boolean(limitValues.capeff) && BigInt(`0x${limitValues.capeff}`) === 0n, `CapEff=${limitValues.capeff ?? 'unavailable'}`);
 
     let readOnlyRejected = false;
@@ -406,7 +423,7 @@ function main() {
     const leftovers = run(['ps', '--all', '--filter', `name=${name}`, '--format', '{{.ID}}']);
     add('container-cleanup', leftovers.length === 0, leftovers.length === 0 ? 'no acceptance container remains' : `leftover container IDs: ${leftovers}`);
 
-    add('cgroup-boundary', true, 'system-service delegated cgroup write and parent/sibling denial are verified by the parent helper');
+    add('cgroup-boundary', true, 'dedicated user-manager workload slice and ancestor controller delegation are verified by the parent helper');
 
   } catch (error) {
     add('acceptance-execution', false, error.message);

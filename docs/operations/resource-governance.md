@@ -17,7 +17,7 @@ The configured defaults are intentionally conservative:
 - Disk critical/reserved headroom: 5 GiB free. The warning threshold must be strictly greater than the critical reserve threshold.
 - Task workspace hard quota: 2 GiB per task worktree.
 
-The budget is configurable through `/etc/vps-sandbox/runtime.env`, which is read by the rootless runtime systemd service. The installer seeds values for new installations and preserves an existing file. Blank CPU, memory and per-repository overrides use the calculated defaults. See docs/operations/vps-sandbox-runtime.env.example.
+The budget is configurable through `/etc/vps-sandbox/runtime.env`, which is read by the rootless runtime systemd service. The installer seeds values for new installations and preserves an existing file. Blank CPU, memory and per-repository overrides use the calculated defaults. See docs/operations/vps-sandbox-runtime.env.example. The installer also applies the global CPU, memory and PID ceilings to the persistent `vps-sandbox-workloads.slice` in the dedicated user systemd manager. Podman containers are created beneath this slice and retain their individual limits. Admission reservations and kernel-enforced aggregate ceilings are separate controls; both must pass.
 
 | Variable | Purpose | Default |
 |---|---|---:|
