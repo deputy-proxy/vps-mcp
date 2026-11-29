@@ -466,14 +466,13 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("project-environment.register", {
     title: "Register persistent project environment",
-    description: "Create an idempotent durable metadata record for a registered repository and reserve the aggregate resource vector for the application plus selected dependencies. Required dependencies are enabled by default; optional dependencies such as Redis can be explicitly enabled during registration. The selection is immutable after registration. An existing idle environment can change profile version, or change to another explicitly allowed profile when a reason is supplied, only with an explicit version and complete resource vector and only when no workloads are registered. This changes metadata and reservations only; it does not provision or start containers.",
+    description: "Create an idempotent durable metadata record for a registered repository and reserve the aggregate resource vector for the application plus selected dependencies. Required dependencies are enabled by default; optional dependencies such as Redis can be explicitly enabled during registration. The selection is immutable after registration. An existing idle environment can change profile version or switch to another repository-allowed profile only with an explicit version and complete resource vector and only when no workloads are registered. This changes metadata and reservations only; it does not provision or start containers.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       repositoryId: z.string().min(2).max(200),
       profileId: z.string().regex(/^[a-z][a-z0-9-]{1,63}$/),
       profileVersion: z.number().int().min(1).max(1000).optional(),
       enabledDependencies: z.array(z.enum(["mysql", "redis"])).optional(),
-      profileChangeReason: z.string().min(8).max(500).optional(),
       resources: z.object({
         cpuMilli: z.number().int().min(100).max(2000).optional(),
         memoryMiB: z.number().int().min(128).max(4096).optional(),
@@ -481,11 +480,10 @@ export function createMcpServer(): McpServer {
         diskMiB: z.number().int().min(128).max(102400).optional(),
       }).strict().optional(),
     },
-  }, async ({ repositoryId, profileId, profileVersion, enabledDependencies, profileChangeReason, resources }) => guarded(() => safelySandbox(() => registerProjectEnvironmentWithReservation({
+  }, async ({ repositoryId, profileId, profileVersion, enabledDependencies, resources }) => guarded(() => safelySandbox(() => registerProjectEnvironmentWithReservation({
     repositoryId, profileId,
     ...(profileVersion !== undefined ? { profileVersion } : {}),
     ...(enabledDependencies !== undefined ? { enabledDependencies } : {}),
-    ...(profileChangeReason !== undefined ? { profileChangeReason } : {}),
     ...(resources !== undefined ? { resources: {
       ...(resources.cpuMilli !== undefined ? { cpuMilli: resources.cpuMilli } : {}),
       ...(resources.memoryMiB !== undefined ? { memoryMiB: resources.memoryMiB } : {}),

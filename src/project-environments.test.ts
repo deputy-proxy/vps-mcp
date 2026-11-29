@@ -151,7 +151,7 @@ it("allows an explicit versioned profile upgrade only while the environment is i
   }
 });
 
-it("allows an explicitly reasoned profile change only for an idle allowlisted acceptance repository", async () => {
+it("allows an explicit profile change only for an idle allowlisted acceptance repository", async () => {
   const previousRepository = state.repository;
   state.repository = {
     id: "deputy-proxy-vps-mcp-isolation-a-947747feeb",
@@ -170,14 +170,12 @@ it("allows an explicitly reasoned profile change only for an idle allowlisted ac
       repositoryId: state.repository.id,
       profileId: "project-dependency-acceptance",
       profileVersion: 1,
-      resources,
     })).rejects.toThrow("different profile or resource reservation");
 
     const changed = await registerProjectEnvironment({
       repositoryId: state.repository.id,
       profileId: "project-dependency-acceptance",
       profileVersion: 1,
-      profileChangeReason: "Issue 215 disposable acceptance setup",
       resources,
     });
     expect(changed).toMatchObject({
@@ -221,7 +219,6 @@ it("rejects an acceptance profile change while an application workload is regist
       repositoryId: state.repository.id,
       profileId: "project-dependency-acceptance",
       profileVersion: 1,
-      profileChangeReason: "Issue 215 disposable acceptance setup",
       resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 4096 },
     })).rejects.toThrow("different profile or resource reservation");
   } finally {
