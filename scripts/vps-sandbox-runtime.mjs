@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { EXECUTION_POLICY, safeExecutionId, executionCommandMetadata, buildExecutionStartArgs, buildExecutionIdentityCheckScript, buildExecutionCancelScript, createExecutionRecord, executionRetentionActions, assertExecutionLogQuota, executionLogReadWindow } from './executions.mjs';
 import { promisify } from 'node:util';
 import { redactSensitiveText } from './secret-redaction.mjs';
-import { buildProjectPodCreateArgs, buildProjectPodMemberArgs, projectPodName, validateProjectPodInspection, validateProjectPodInfraInspection, validateProjectPodMemberInspection } from './project-pod.mjs';
+import { buildProjectPodCreateArgs, buildProjectPodMemberArgs, projectPodName, validateProjectPodInspection, validateProjectPodRemovalInspection, validateProjectPodInfraInspection, validateProjectPodMemberInspection } from './project-pod.mjs';
 import { APPROVED_PROJECT_DEPENDENCY_IMAGES, APPROVED_PROJECT_SERVICE_IMAGES, DEPENDENCIES, PROJECT_DEPENDENCY_RESOURCES, assertProjectDependencyContainerCreationAllowed, buildProjectDependencyCreateArgs, dependencyHealthCommand, dependencyStagingPaths, projectDependencyWorkloadId, validateProjectDependencyInspection } from './project-dependency.mjs';
 import { SHARED_MYSQL_SERVICE, buildSharedMySqlCreateArgs, sharedProjectDatabaseIdentity, sharedProjectDatabaseProvisionSql, sharedProjectDatabaseRevokeSql, assertSharedProjectDatabaseDump, sharedMySqlBootRecoveryAction, sharedMySqlEntrypointRecoveryAction, validateSharedMySqlInspection } from './shared-project-services.mjs';
 import { MAX_BACKUP_ARTIFACT_BYTES, createProjectBackupManifest, decodeProjectBackupKey, decryptProjectBackupArtifact, encryptProjectBackupArtifact, validateProjectBackupManifest, replaceProjectStorageContents } from './project-backup.mjs';
@@ -1803,11 +1803,18 @@ async function verifyProjectServicePod(record, runtimeId) {
 async function removeProjectPodIfEmpty(repositoryId) {
   const name = projectPodName(repositoryId);
   if (!(await projectPodExists(repositoryId))) return { removed: false, notFound: true };
-  const pod = await inspectProjectPod(repositoryId);
-  const members = pod.containers.filter((container) => container.id && container.id !== pod.infraContainerId);
+  const result = await runPodman(['pod', 'inspect', '--format', '{{json .}}', name]);
+  let raw;
+  try { raw = JSON.parse(result.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod removal inspection JSON'); }
+  const pod = validateProjectPodRemovalInspection(raw, repositoryId);
+  const infraResult = await runPodman(['inspect', '--format', '{{json .}}', pod.infraContainerId]);
+  let infra;
+  try { infra = JSON.parse(infraResult.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod infra inspection JSON'); }
+  validateProjectPodInfraInspection(infra, pod);
+  const members = pod.containers.filter((container) => container.id !== pod.infraContainerId);
   assert(members.length === 0, 'Project pod still contains workload containers; refusing to remove its private network namespace');
-  const result = await runPodman(['pod', 'rm', '--force', name], 30_000);
-  return { removed: true, output: result.stdout.trim() };
+  const removed = await runPodman(['pod', 'rm', '--force', name], 30_000);
+  return { removed: true, output: removed.stdout.trim() };
 }
 
 
