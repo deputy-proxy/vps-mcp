@@ -82,7 +82,7 @@ describe('shared project MySQL service contract', () => {
       },
       HostConfig: {
         NetworkMode: 'none', ReadonlyRootfs: true, Privileged: false,
-        SecurityOpt: ['no-new-privileges'], CapDrop: ['ALL'], RestartPolicy: { Name: 'no' },
+        SecurityOpt: ['no-new-privileges'], CapAdd: [], CapDrop: ['ALL'], RestartPolicy: { Name: 'no' },
       },
       Mounts: [
         { Type: 'bind', Source: SHARED_MYSQL_SERVICE.hostDataRoot, Destination: '/var/lib/mysql', RW: true },
