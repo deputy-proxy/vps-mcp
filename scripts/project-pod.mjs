@@ -99,6 +99,9 @@ export function validateProjectPodRemovalInspection(value, repositoryId) {
     if (typeof id !== 'string' || !/^[a-f0-9]{64}$/i.test(id)) throw new Error('Project pod container inventory contains an invalid ID');
     return { id, state: container.State ?? container.state };
   });
+  if (containers.some((container) => container.id !== pod.InfraContainerID)) {
+    throw new Error('Project pod still contains workload containers; refusing to remove its private network namespace');
+  }
   return {
     name: pod.Name,
     id: pod.Id,
