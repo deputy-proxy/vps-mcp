@@ -94,7 +94,7 @@ describe('project-private Podman pod contract', () => {
       ...pod, InfraConfig: { HostNetwork: false, PortBindings: { '3306/tcp': [{ HostPort: '3306' }] } },
     }, repositoryId)).toThrow('publish host ports');
     expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: 'bad' }] }, repositoryId)).toThrow('invalid ID');
-    expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: 'c'.repeat(64) }] }, repositoryId)).not.toThrow();
+    expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: 'c'.repeat(64) }] }, repositoryId)).toThrow('still contains workload containers');
   });
 
   it('verifies the infra container has no network or published ports', () => {
