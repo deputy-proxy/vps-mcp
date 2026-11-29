@@ -24,11 +24,28 @@ describe('workspace quota broker request validation',()=>{
   expect(()=>parseQuotaBrokerRequest(JSON.stringify({...request,worktreeId:'../../etc'}))).toThrow('Unsupported');
  });
  it('accepts project dependency secret preparation without returning secret material',()=>{
-  const request={operation:'prepare-dependencies',repositoryId:valid.repositoryId,environmentId:'134e5321-b4d7-4d4f-be92-ce56a984adaa',mysqlEnabled:true,redisEnabled:true};
+  const request={operation:'prepare-dependencies',repositoryId:valid.repositoryId,environmentId:'134e5321-b4d7-4d4f-be92-ce56a984adaa',mysqlEnabled:false,redisEnabled:true};
   expect(parseQuotaBrokerRequest(JSON.stringify(request))).toEqual(request);
+  expect(()=>parseQuotaBrokerRequest(JSON.stringify({...request,mysqlEnabled:true}))).toThrow('deprecated');
   expect(()=>parseQuotaBrokerRequest(JSON.stringify({...request,redisEnabled:'true'}))).toThrow('secret preparation');
   expect(()=>parseQuotaBrokerRequest(JSON.stringify({...request,secret:'leak'}))).toThrow('Unsupported');
  });
+ it('accepts shared MySQL service preparation and per-project quota requests without accepting caller paths',()=>{
+  const service={operation:'prepare-shared-mysql'};
+  expect(parseQuotaBrokerRequest(JSON.stringify(service))).toEqual(service);
+  const project={operation:'prepare-shared-mysql-project',repositoryId:valid.repositoryId,environmentId:'134e5321-b4d7-4d4f-be92-ce56a984adaa',redisEnabled:false};
+  expect(parseQuotaBrokerRequest(JSON.stringify(project))).toEqual(project);
+  const quota={operation:'apply-shared-mysql-project-quota',repositoryId:valid.repositoryId,diskMiB:2048};
+  expect(parseQuotaBrokerRequest(JSON.stringify(quota))).toEqual(quota);
+  expect(()=>parseQuotaBrokerRequest(JSON.stringify({...quota,diskMiB:10241}))).toThrow('diskMiB');
+  expect(()=>parseQuotaBrokerRequest(JSON.stringify({...quota,path:'/etc'}))).toThrow('Unsupported');
+ });
+ it('supports an optional shared MySQL read-only mount in project service staging',()=>{
+  const request={operation:'stage-project',repositoryId:valid.repositoryId,workloadId:'234e5321-b4d7-4d4f-be92-ce56a984adaa',releaseId:'334e5321-b4d7-4d4f-be92-ce56a984adaa',sharedMysqlEnabled:true};
+  expect(parseQuotaBrokerRequest(JSON.stringify(request))).toEqual(request);
+  expect(()=>parseQuotaBrokerRequest(JSON.stringify({...request,sharedMysqlEnabled:'true'}))).toThrow('boolean');
+ });
+
  it('accepts identity-bound backup mount staging operations',()=>{
   const request={operation:'stage-backup',repositoryId:valid.repositoryId,environmentId:'134e5321-b4d7-4d4f-be92-ce56a984adaa',backupId:'234e5321-b4d7-4d4f-be92-ce56a984adaa'};
   expect(parseQuotaBrokerRequest(JSON.stringify(request))).toEqual(request);
