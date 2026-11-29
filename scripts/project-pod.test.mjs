@@ -54,6 +54,7 @@ describe('project-private Podman pod contract', () => {
   it('creates an isolated network namespace with no published ports', () => {
     const args = buildProjectPodCreateArgs(repositoryId);
     expect(args).toContain('--network=none');
+    expect(args).toContain('--userns=keep-id:uid=10001,gid=10001');
     expect(args).toContain('--share=net');
     expect(args).toContain('--infra=true');
     expect(args).toContain('--restart=unless-stopped');
