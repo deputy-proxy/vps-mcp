@@ -9,7 +9,7 @@ import { EXECUTION_POLICY, safeExecutionId, executionCommandMetadata, buildExecu
 import { promisify } from 'node:util';
 import { redactSensitiveText } from './secret-redaction.mjs';
 import { buildProjectPodCreateArgs, buildProjectPodMemberArgs, projectPodName, validateProjectPodInspection, validateProjectPodRemovalInspection, validateProjectPodMigrationInspection, validateProjectPodInfraInspection, validateProjectPodMemberInspection, summarizeProjectPodInspection, summarizeProjectPodInfraInspection } from './project-pod.mjs';
-import { APPROVED_PROJECT_DEPENDENCY_IMAGES, APPROVED_PROJECT_SERVICE_IMAGES, DEPENDENCIES, PROJECT_DEPENDENCY_RESOURCES, assertProjectDependencyContainerCreationAllowed, buildProjectDependencyCreateArgs, dependencyHealthCommand, dependencyStagingPaths, projectDependencyWorkloadId, validateProjectDependencyDeclaration, validateProjectDependencyInspection } from './project-dependency.mjs';
+import { APPROVED_PROJECT_DEPENDENCY_IMAGES, APPROVED_PROJECT_SERVICE_IMAGES, DEPENDENCIES, PROJECT_DEPENDENCY_RESOURCES, assertProjectDependencyContainerCreationAllowed, buildProjectDependencyCreateArgs, dependencyHealthCommand, dependencyStagingPaths, projectDependencyInspectionExpectation, projectDependencyWorkloadId, validateProjectDependencyDeclaration, validateProjectDependencyInspection } from './project-dependency.mjs';
 import { SHARED_MYSQL_SERVICE, buildSharedMySqlCreateArgs, sharedProjectDatabaseIdentity, sharedProjectDatabaseProvisionSql, sharedProjectDatabaseRevokeSql, sharedProjectDatabaseRetireSql, assertSharedProjectDatabaseDump, sharedMySqlBootRecoveryAction, sharedMySqlEntrypointRecoveryAction, validateSharedMySqlInspection } from './shared-project-services.mjs';
 import { MAX_BACKUP_ARTIFACT_BYTES, createProjectBackupManifest, decodeProjectBackupKey, decryptProjectBackupArtifact, encryptProjectBackupArtifact, validateProjectBackupManifest, replaceProjectStorageContents } from './project-backup.mjs';
 import { resourceBudget, calculateResourceUsage, evaluateResourceRequest, cleanupEligibility, withDurableLocks, auditSafeValue, diskPressureLevel, operationReplayDecision, orphanContainerEligibility, staleLockIsReapable, staleTemporaryFile, createWorkloadReplayDecision, resourceReservationMatches } from './resource-governance.mjs';
@@ -2462,10 +2462,9 @@ async function verifyProjectDependency(record, runtimeId = record.runtimeId) {
   const raw = await runPodman(['inspect', '--format', '{{json .}}', runtimeId]);
   let inspected;
   try { inspected = JSON.parse(raw.stdout.trim()); } catch { throw new Error('Podman returned invalid project dependency inspection JSON'); }
-  const identity = validateProjectDependencyInspection(inspected, {
-    runtimeId, workloadId: record.id, repositoryId: record.repositoryId,
-    dependency: record.dependency, podId: pod.id, infraContainerId: pod.infraContainerId,
-  });
+  const identity = validateProjectDependencyInspection(
+    inspected, projectDependencyInspectionExpectation(record, runtimeId, pod),
+  );
   validateProjectPodMemberInspection(inspected, pod);
   assert(inspected.ImageName === record.image || inspected.Config?.Image === record.image,
     'Project dependency image identity does not match its immutable profile digest');
