@@ -26,6 +26,12 @@ export function projectRuntimeHostUid(subuidRecords,containerUid=PROJECT_RUNTIME
  return start+containerUid;
 }
 function projectRuntimeHostUidFromSystem(){return projectRuntimeHostUid(fs.readFileSync('/etc/subuid','utf8'));}
+function grantSharedMysqlSocketTraversal(){
+ const runtimeUid=projectRuntimeHostUidFromSystem();
+ run('/usr/bin/setfacl',['-m','u:'+runtimeUid+':--x',sharedMysqlSocketRoot]);
+ const acl=run('/usr/bin/getfacl',['-cp',sharedMysqlSocketRoot]);
+ if(!acl.split(/\r?\n/).includes('user:'+runtimeUid+':--x'))throw Error('Shared MySQL socket directory does not grant the mapped application UID traversal-only access');
+}
 // Keep the runtime manager's access and grant the mapped non-root app UID read-only access.
 function reconcileProjectRuntimeEnvironmentAccess(runtimeEnv){
  const records=fs.readFileSync('/etc/subuid','utf8');
@@ -381,6 +387,7 @@ function ensureSharedMysqlDirectories(){
   if(!st.isDirectory()||st.isSymbolicLink()||fs.realpathSync(directory)!==directory)throw Error('Shared MySQL path is not a canonical directory');
   fs.chownSync(directory,owner,group);fs.chmodSync(directory,mode);
  }
+ grantSharedMysqlSocketTraversal();
  const writeIfAbsent=(file,content)=>{
   try{const st=fs.lstatSync(file);if(!st.isFile()||st.isSymbolicLink()||st.uid!==0||st.gid!==gid||(st.mode&0o777)!==0o440)throw Error('Existing shared MySQL secret has unsafe ownership or permissions');return fs.readFileSync(file,'utf8');}
   catch(error){if(error.code!=='ENOENT')throw error;writeProtectedSecret(file,content,gid);return content;}
@@ -447,7 +454,7 @@ export function stageProjectServiceMounts(repositoryId,workloadId,releaseId,shar
  assertProjectEnvironmentOwnership(sources,repositoryId);
  ensureProjectRuntimeEnvSymlink(sources.release);
  if(typeof sharedMysqlEnabled!=='boolean')throw Error('Shared MySQL mount selection must be boolean');
- if(sharedMysqlEnabled){canonicalDirectory(sharedMysqlSocketRoot,'Shared MySQL socket directory');const socket=fs.lstatSync(path.join(sharedMysqlSocketRoot,'mysqld.sock'));if(!socket.isSocket()||socket.isSymbolicLink())throw Error('Shared MySQL Unix socket is unavailable');}
+ if(sharedMysqlEnabled){grantSharedMysqlSocketTraversal();canonicalDirectory(sharedMysqlSocketRoot,'Shared MySQL socket directory');const socket=fs.lstatSync(path.join(sharedMysqlSocketRoot,'mysqld.sock'));if(!socket.isSocket()||socket.isSymbolicLink())throw Error('Shared MySQL Unix socket is unavailable');}
  const sandboxGid=Number(run('/usr/bin/id',['-g','vps-sandbox']));
  const base=path.join(stagingRoot,'projects',repositoryId,workloadId);
  ensureProjectStagingDirectory(path.join(stagingRoot,'projects'),sandboxGid);
