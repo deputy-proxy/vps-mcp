@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, projectServiceCgroupTarget, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceRecoveryFailureRecord, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, hasExactlyOneCanonicalProjectServiceMountSource, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity, sharedProjectDatabaseRecordPath } from './vps-sandbox-runtime.mjs';
+import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, projectServiceCgroupTarget, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceRecoveryFailureRecord, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, hasExactlyOneCanonicalProjectServiceMountSource, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity, sharedProjectDatabaseRecordPath, safeError } from './vps-sandbox-runtime.mjs';
 import { resourceReservationMatches } from './resource-governance.mjs';
 import { projectPodName } from './project-pod.mjs';
 import { projectDependencyWorkloadId } from './project-dependency.mjs';
@@ -192,6 +192,15 @@ describe('project-service boot recovery policy', () => {
     [{ workloadType: 'task', status: 'running' }, 'running', 'skip'],
   ])('chooses %s / %s -> %s', (record, runtimeState, expected) => {
     expect(projectServiceBootRecoveryAction(record, runtimeState)).toBe(expected);
+  });
+});
+
+describe('runtime error normalization', () => {
+  it('redacts credentials and bounds the stored error detail', () => {
+    expect(safeError(new Error('DB_PASSWORD=hunter2 Bearer abcdefghijklmnopqrstuvwxyz'))).toBe(
+      'DB_PASSWORD=[REDACTED] Bearer [REDACTED]',
+    );
+    expect(safeError('x'.repeat(900))).toHaveLength(500);
   });
 });
 
