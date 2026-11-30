@@ -33,6 +33,7 @@ export type SandboxRuntimeRequest =
   | { operation: 'project-service.create'; workloadId: string; environmentId: string; profileId: string; profileVersion: number; dependencies: Array<{ name: 'mysql' | 'redis'; workloadId?: string; serviceId?: string; image: string; resources: RuntimeResources & { diskMiB: number }; scope: 'shared' | 'project'; credentialMode: string; isolation: string; restartPolicy?: 'no' | 'always' | 'unless-stopped'; databaseQuotaMiB?: number; maxConnections?: number }>; repositoryId: string; releaseId: string; image: string; resources: RuntimeResources & { diskMiB: number }; reservationResources: RuntimeResources & { diskMiB: number }; restartPolicy: 'no' | 'always' | 'unless-stopped'; command?: string[] }
   | { operation: 'project-service.inspect' | 'project-service.start' | 'project-service.stop'; workloadId: string }
   | { operation: 'project-service.remove'; workloadId: string; repositoryId: string; releaseId: string; sharedMysqlEnabled?: boolean }
+  | { operation: 'project-environment.workloads.cleanup'; repositoryId: string }
   | { operation: 'container.inspect' | 'container.logs'; workloadId: string }
   | { operation: 'container.start' | 'container.stop' | 'container.remove'; workloadId: string; expectedWorkloadType: 'task' }
   | { operation: 'container.list' }
@@ -144,6 +145,10 @@ export function validateSandboxRuntimeRequest(request: SandboxRuntimeRequest): v
   if (request.operation === 'project-service.inspect' || request.operation === 'project-service.start'
     || request.operation === 'project-service.stop') {
     if (!UUID.test(request.workloadId)) throw new Error('Invalid project-service workload ID');
+    return;
+  }
+  if (request.operation === 'project-environment.workloads.cleanup') {
+    if (!REPOSITORY_ID.test(request.repositoryId)) throw new Error('Invalid repository ID');
     return;
   }
   if (request.operation === 'project-service.remove') {
@@ -358,6 +363,7 @@ export interface SandboxRuntimeAdapter {
   startProjectServiceWorkload(workloadId: string): Promise<unknown>;
   stopProjectServiceWorkload(workloadId: string): Promise<unknown>;
   removeProjectServiceWorkload(input: { workloadId: string; repositoryId: string; releaseId: string; sharedMysqlEnabled?: boolean }): Promise<unknown>;
+  cleanupProjectEnvironmentWorkloads(repositoryId: string): Promise<Record<string, unknown>>;
   startWorkload(id: string, expectedType: 'task'): Promise<unknown>;
   inspectWorkload(id: string): Promise<unknown>;
   listWorkloads(): Promise<{ workloads: RuntimeWorkloadRecord[] }>;
@@ -437,6 +443,7 @@ export function createSandboxRuntimeAdapter(socketPath = SOCKET_PATH): SandboxRu
     startProjectServiceWorkload: (workloadId) => requestSandboxRuntime({ operation: 'project-service.start', workloadId }, socketPath),
     stopProjectServiceWorkload: (workloadId) => requestSandboxRuntime({ operation: 'project-service.stop', workloadId }, socketPath),
     removeProjectServiceWorkload: (input) => requestSandboxRuntime({ operation: 'project-service.remove', ...input }, socketPath),
+    cleanupProjectEnvironmentWorkloads: (repositoryId) => requestSandboxRuntime({ operation: 'project-environment.workloads.cleanup', repositoryId }, socketPath),
     startWorkload: (workloadId, expectedWorkloadType) => requestSandboxRuntime({ operation: 'container.start', workloadId, expectedWorkloadType }, socketPath),
     inspectWorkload: (workloadId) => requestSandboxRuntime({ operation: 'container.inspect', workloadId }, socketPath),
     listWorkloads: () => requestSandboxRuntime({ operation: 'container.list' }, socketPath),

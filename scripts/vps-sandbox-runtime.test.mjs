@@ -392,6 +392,15 @@ describe('rootless workload runtime request validation', () => {
     expect(() => parseRuntimeRequest(JSON.stringify({ operation: 'container.create', workloadId: id, workloadType: 'project-service', repositoryId: 'repo', image }))).toThrow('task workloads');
     expect(() => parseRuntimeRequest(JSON.stringify({ operation: 'project-service.create', ...create, arbitraryHostPath: '/etc' }))).toThrow('unsupported properties');
   });
+  it('accepts project environment workload cleanup and serializes it by repository', () => {
+    const request = { operation: 'project-environment.workloads.cleanup', repositoryId: 'deputy-proxy-vps-mcp' };
+    expect(parseRuntimeRequest(JSON.stringify(request))).toEqual(request);
+    expect(() => parseRuntimeRequest(JSON.stringify({ ...request, workloadId: '134e5321-b4d7-4d4f-be92-ce56a984adaa' })))
+      .toThrow('unsupported properties');
+    expect(durableLockKeys(request)).toEqual(['resource:global', 'repository:deputy-proxy-vps-mcp']);
+    expect(isNewWorkOperation(request)).toBe(false);
+  });
+
   it('accepts dashboard inventory as a read-only operation with no caller-controlled arguments', () => {
     expect(parseRuntimeRequest(JSON.stringify({ operation: 'dashboard.inventory' })))
       .toEqual({ operation: 'dashboard.inventory' });
