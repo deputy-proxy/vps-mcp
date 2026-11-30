@@ -9,6 +9,8 @@ import {
   validateProjectPodRemovalInspection,
   validateProjectPodInfraInspection,
   validateProjectPodMemberInspection,
+  summarizeProjectPodInspection,
+  summarizeProjectPodInfraInspection,
 } from './project-pod.mjs';
 
 const repositoryId = 'deputy-proxy-vps-mcp-01d9433d21';
@@ -77,6 +79,73 @@ describe('project-private Podman pod contract', () => {
     expect(() => validateProjectPodInspection([{ ...pod, CgroupParent: '/user.slice' }], repositoryId)).toThrow('cgroup parent');
     expect(() => validateProjectPodInspection([{ ...pod, Containers: undefined }], repositoryId)).toThrow('container inventory');
     expect(() => validateProjectPodInspection([{ ...pod, Containers: [{ id: 'short' }] }], repositoryId)).toThrow('invalid ID');
+  });
+
+  it('produces a bounded allowlisted diagnostic snapshot of Podman inspection data', () => {
+    const snapshot = summarizeProjectPodInspection({
+      ...pod,
+      NumContainers: 1,
+      Containers: [{ Id: 'c'.repeat(64), Name: 'vps-project-infra', State: 'created', Secret: 'must-not-appear' }],
+      Config: { Env: ['SECRET=value'] },
+    });
+    expect(snapshot).toMatchObject({
+      identity: { name: podName, id: pod.Id, state: 'Created' },
+      policy: {
+        managed: true, repositoryId, networkPolicy: 'project-private-no-egress',
+        createInfra: true, infraContainerId: pod.InfraContainerID.slice(0, 24),
+        sharedNamespaces: ['net'], hostNetwork: false, publishedPortCount: 0,
+        restartPolicy: 'unless-stopped', cgroupParent: 'vps-sandbox-workloads.slice',
+      },
+      inventory: { declaredCount: 1, containers: [{ id: 'c'.repeat(12), state: 'created' }], truncated: false },
+    });
+    expect(JSON.stringify(snapshot)).not.toContain('SECRET');
+    expect(JSON.stringify(snapshot)).not.toContain('must-not-appear');
+    expect(summarizeProjectPodInspection({ Secret: 'ignored' })).toBeNull();
+
+    const oversized = summarizeProjectPodInspection({
+      ...pod,
+      Labels: { ...pod.Labels, 'io.cr8or.vps-mcp.repository': 'r'.repeat(300) },
+      SharedNamespaces: Array.from({ length: 10 }, () => 'namespace-name-that-is-too-long'),
+      CgroupParent: 'c'.repeat(300),
+      Containers: Array.from({ length: 10 }, (_, index) => ({ Id: String(index).padStart(64, 'a'), State: 'created' })),
+    });
+    for (const section of Object.values(oversized)) expect(JSON.stringify(section).length).toBeLessThan(500);
+    expect(oversized.policy.sharedNamespaces).toHaveLength(4);
+    expect(oversized.inventory.containers).toHaveLength(4);
+    expect(oversized.inventory.truncated).toBe(true);
+  });
+
+  it('summarizes infra inspection without exposing unrelated container configuration', () => {
+    expect(summarizeProjectPodInfraInspection({
+      Id: 'b'.repeat(64), Pod: 'a'.repeat(64), IsInfra: true,
+      HostConfig: { NetworkMode: 'none', PortBindings: {}, Env: ['SECRET=value'] },
+    })).toEqual({
+      id: 'b'.repeat(64), podId: 'a'.repeat(64), isInfra: true,
+      networkMode: 'none', publishedPortCount: 0,
+    });
+  });
+
+  it('retains a pod when project pod verification fails instead of deleting diagnostic evidence', () => {
+    const runtime = fs.readFileSync(path.join(process.cwd(), 'scripts/vps-sandbox-runtime.mjs'), 'utf8');
+    const start = runtime.indexOf('async function ensureProjectPod(repositoryId) {');
+    const end = runtime.indexOf('\n}\n', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const implementation = runtime.slice(start, end);
+    expect(implementation).toContain("'project-pod.verification-retained'");
+    expect(implementation).toContain('throw verifyError');
+    expect(implementation).not.toContain("'pod', 'rm', '--force'");
+
+    const inspectStart = runtime.indexOf('async function inspectProjectPod(repositoryId) {');
+    const inspectEnd = runtime.indexOf('async function projectPodExists(repositoryId) {', inspectStart);
+    expect(inspectStart).toBeGreaterThanOrEqual(0);
+    expect(inspectEnd).toBeGreaterThan(inspectStart);
+    const inspection = runtime.slice(inspectStart, inspectEnd);
+    expect(inspection).toContain("'project-pod.verification-failed'");
+    expect(inspection).toContain('podIdentity');
+    expect(inspection).toContain('podPolicy');
+    expect(inspection).toContain('podInventory');
+    expect(inspection).toContain('stage');
   });
 
   it('allows safe removal of an empty legacy pod with extra shared namespaces', () => {

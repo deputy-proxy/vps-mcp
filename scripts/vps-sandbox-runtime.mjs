@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { EXECUTION_POLICY, safeExecutionId, executionCommandMetadata, buildExecutionStartArgs, buildExecutionIdentityCheckScript, buildExecutionCancelScript, createExecutionRecord, executionRetentionActions, assertExecutionLogQuota, executionLogReadWindow } from './executions.mjs';
 import { promisify } from 'node:util';
 import { redactSensitiveText } from './secret-redaction.mjs';
-import { buildProjectPodCreateArgs, buildProjectPodMemberArgs, projectPodName, validateProjectPodInspection, validateProjectPodRemovalInspection, validateProjectPodInfraInspection, validateProjectPodMemberInspection } from './project-pod.mjs';
+import { buildProjectPodCreateArgs, buildProjectPodMemberArgs, projectPodName, validateProjectPodInspection, validateProjectPodRemovalInspection, validateProjectPodInfraInspection, validateProjectPodMemberInspection, summarizeProjectPodInspection, summarizeProjectPodInfraInspection } from './project-pod.mjs';
 import { APPROVED_PROJECT_DEPENDENCY_IMAGES, APPROVED_PROJECT_SERVICE_IMAGES, DEPENDENCIES, PROJECT_DEPENDENCY_RESOURCES, assertProjectDependencyContainerCreationAllowed, buildProjectDependencyCreateArgs, dependencyHealthCommand, dependencyStagingPaths, projectDependencyWorkloadId, validateProjectDependencyInspection } from './project-dependency.mjs';
 import { SHARED_MYSQL_SERVICE, buildSharedMySqlCreateArgs, sharedProjectDatabaseIdentity, sharedProjectDatabaseProvisionSql, sharedProjectDatabaseRevokeSql, assertSharedProjectDatabaseDump, sharedMySqlBootRecoveryAction, sharedMySqlEntrypointRecoveryAction, validateSharedMySqlInspection } from './shared-project-services.mjs';
 import { MAX_BACKUP_ARTIFACT_BYTES, createProjectBackupManifest, decodeProjectBackupKey, decryptProjectBackupArtifact, encryptProjectBackupArtifact, validateProjectBackupManifest, replaceProjectStorageContents } from './project-backup.mjs';
@@ -1697,15 +1697,40 @@ async function verifyProjectServiceMounts(projectMounts, repositoryId, workloadI
 }
 async function inspectProjectPod(repositoryId) {
   const name = projectPodName(repositoryId);
-  const result = await runPodman(['pod', 'inspect', '--format', '{{json .}}', name]);
+  let stage = 'pod-inspect';
   let raw;
-  try { raw = JSON.parse(result.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod inspection JSON'); }
-  const pod = validateProjectPodInspection(raw, repositoryId);
-  const infraResult = await runPodman(['inspect', '--format', '{{json .}}', pod.infraContainerId]);
   let infra;
-  try { infra = JSON.parse(infraResult.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod infra inspection JSON'); }
-  validateProjectPodInfraInspection(infra, pod);
-  return pod;
+  try {
+    const result = await runPodman(['pod', 'inspect', '--format', '{{json .}}', name]);
+    stage = 'pod-inspection-json';
+    try { raw = JSON.parse(result.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod inspection JSON'); }
+    stage = 'pod-contract';
+    const pod = validateProjectPodInspection(raw, repositoryId);
+    stage = 'infra-inspect';
+    const infraResult = await runPodman(['inspect', '--format', '{{json .}}', pod.infraContainerId]);
+    stage = 'infra-inspection-json';
+    try { infra = JSON.parse(infraResult.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod infra inspection JSON'); }
+    stage = 'infra-contract';
+    validateProjectPodInfraInspection(infra, pod);
+    return pod;
+  } catch (error) {
+    const details = {
+      repositoryId,
+      podName: name,
+      stage,
+      error: error instanceof Error ? error.message.slice(0, 300) : 'Project pod verification failed',
+    };
+    const podSummary = summarizeProjectPodInspection(raw);
+    if (podSummary) {
+      details.podIdentity = podSummary.identity;
+      details.podPolicy = podSummary.policy;
+      details.podInventory = podSummary.inventory;
+    }
+    const infraSummary = summarizeProjectPodInfraInspection(infra);
+    if (infraSummary) details.infraInspection = infraSummary;
+    await appendAudit('project-pod.verification-failed', details).catch(() => {});
+    throw error;
+  }
 }
 
 async function projectPodExists(repositoryId) {
@@ -1730,7 +1755,14 @@ async function ensureProjectPod(repositoryId) {
   }
   try { return { ...(await inspectProjectPod(repositoryId)), created: true }; }
   catch (verifyError) {
-    await runPodman(['pod', 'rm', '--force', name], 30_000).catch(() => {});
+    // Keep the unverified pod for operator diagnosis. No workload is created
+    // until inspectProjectPod has verified the complete isolation contract.
+    await appendAudit('project-pod.verification-retained', {
+      repositoryId,
+      podName: name,
+      retained: true,
+      error: verifyError instanceof Error ? verifyError.message.slice(0, 300) : 'Project pod verification failed',
+    }).catch(() => {});
     throw verifyError;
   }
 }
