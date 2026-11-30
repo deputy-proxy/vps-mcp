@@ -73,6 +73,17 @@ if (dashboardConfigurationPresent) {
   if (dashboardSessionTtlSeconds > 24 * 60 * 60) throw new Error("DASHBOARD_SESSION_TTL_SECONDS cannot exceed 24 hours");
 }
 
+const adminAllowedClientIds = (process.env.MCP_ADMIN_ALLOWED_CLIENT_IDS ?? "")
+  .split(",").map((entry) => entry.trim()).filter(Boolean);
+if (adminAllowedClientIds.length > 50 || adminAllowedClientIds.some((entry) => entry.length > 512 || /[\s,]/.test(entry))) {
+  throw new Error("MCP_ADMIN_ALLOWED_CLIENT_IDS must contain at most 50 comma-separated client IDs, each at most 512 characters and without whitespace");
+}
+const adminAllowedSubjects = (process.env.MCP_ADMIN_ALLOWED_SUBJECTS ?? "")
+  .split(",").map((entry) => entry.trim()).filter(Boolean);
+if (adminAllowedSubjects.length > 50 || adminAllowedSubjects.some((entry) => entry.length > 512 || /[\s,]/.test(entry))) {
+  throw new Error("MCP_ADMIN_ALLOWED_SUBJECTS must contain at most 50 comma-separated subject IDs, each at most 512 characters and without whitespace");
+}
+
 const repositoryGitHubToken = process.env.REPOSITORY_GITHUB_TOKEN?.trim() || undefined;
 if (repositoryGitHubToken && (/\s/.test(repositoryGitHubToken) || repositoryGitHubToken.length > 4096)) {
   throw new Error("REPOSITORY_GITHUB_TOKEN must be a single-line token of at most 4096 characters");
@@ -112,6 +123,8 @@ export const config = {
     secureCookies: dashboardRedirectUrl?.protocol === "https:",
   },
   repositoryGitHubToken,
+  adminAllowedClientIds,
+  adminAllowedSubjects,
   repositoryRequiredStatusChecks,
   serviceProfilePromotionEnabled: process.env.VPS_SERVICE_PROFILE_PROMOTION_ENABLED === "true",
 };

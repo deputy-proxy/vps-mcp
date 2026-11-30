@@ -4,9 +4,10 @@ import { constants } from "node:fs";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { config } from "./config.js";
-import { hasRequiredScopes } from "./security.js";
+import { hasRequiredScopes, isAdminClientAllowed, resolveAdminClientId } from "./security.js";
 import { VERSION } from "./version.js";
 import { executeCommand } from "./executions.js";
+import { executeApprovedAdminCommand, getAdminStatus, prepareAdminCommand } from "./admin.js";
 import { listDirectory, readFile, writeFile } from "./filesystem.js";
 import { isRuntimeOperation, runRuntimeOperation } from "./runtime.js";
 import { applyRepositoryBranchPolicy, fetchRepository, inspectRepository, listRepositories, registerRepository, removeRepository, updateRepository, validateRepository } from "./repositories.js";
@@ -88,7 +89,7 @@ export function createMcpServer(): McpServer {
   };
   const server = new McpServer(
     { name: "vps-mcp", version: VERSION },
-    { instructions: "Authenticated VPS administration and development execution. Filesystem tool paths and command working directories are restricted to configured allowed roots. Shell commands otherwise have the operating-system permissions of the unprivileged service account." },
+    { instructions: "Authenticated VPS administration and development execution. Filesystem tool paths and ordinary terminal working directories are restricted to configured allowed roots. The terminal tool runs as the unprivileged service account. Separate root-equivalent administration is available only through the socket-activated admin broker and its prepare, explicit user approval, and single-use execute flow." },
   );
 
   server.registerTool("system.health", {
@@ -131,6 +132,67 @@ export function createMcpServer(): McpServer {
       maxOutputBytes: z.number().int().positive().max(1_048_576).optional(),
     },
   }, async ({ command, cwd, timeoutMs, maxOutputBytes }) => guarded(() => safely(() => executeCommand({ command, ...(cwd ? { cwd } : {}), ...(timeoutMs ? { timeoutMs } : {}), ...(maxOutputBytes ? { maxOutputBytes } : {}) }))));
+
+  const adminCallerClientId = (extra: { authInfo?: { clientId?: string; extra?: Record<string, unknown> } }) => resolveAdminClientId(config.authMode, extra.authInfo?.clientId);
+  const adminCallerSubject = (extra: { authInfo?: { extra?: Record<string, unknown> } }) =>
+    typeof extra.authInfo?.extra?.subject === "string" ? extra.authInfo.extra.subject : undefined;
+  const isAdminCallerAllowed = (extra: { authInfo?: { clientId?: string; extra?: Record<string, unknown> } }) =>
+    isAdminClientAllowed(config.authMode, extra.authInfo?.clientId, adminCallerSubject(extra), config.adminAllowedClientIds, config.adminAllowedSubjects);
+  const assertAdminCallerAllowed = (extra: { authInfo?: { clientId?: string; extra?: Record<string, unknown> } }) => {
+    const clientId = adminCallerClientId(extra);
+    const subject = adminCallerSubject(extra);
+    if (!isAdminCallerAllowed(extra)) {
+      throw new Error(`Privileged administration is not enabled for this MCP identity. Allowlist its exact client ID and user subject in MCP_ADMIN_ALLOWED_CLIENT_IDS and MCP_ADMIN_ALLOWED_SUBJECTS. Current client ID: ${clientId ?? "unavailable"}; subject: ${subject ?? "unavailable"}`);
+    }
+  };
+
+  server.registerTool("admin.status", {
+    title: "Administrative access status",
+    description: "Check whether the separately installed root-owned administrative broker is enabled. This does not execute a command.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {},
+  }, async (_args, extra) => guarded(() => safely(async () => ({
+    ...(await getAdminStatus()),
+    callerClientId: adminCallerClientId(extra) ?? null,
+    callerSubject: adminCallerSubject(extra) ?? null,
+    callerAuthorized: isAdminCallerAllowed(extra),
+    authMode: config.authMode,
+    authorization: config.authMode === "oauth" ? "Exact client ID and subject allowlists" : "Explicit shared bearer-token allowlist",
+  }))));
+
+  server.registerTool("admin.command.prepare", {
+    title: "Prepare privileged command",
+    description: "Prepare an exact root-shell command for review. Returns the full command, working directory, digest and a short-lived single-use token. This tool NEVER executes the command. The assistant must show the exact command to the user and wait for explicit approval in a separate conversation turn before calling admin.command.execute.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      command: z.string().min(1).max(20_000),
+      cwd: z.string().min(1).max(4096).optional(),
+      timeoutMs: z.number().int().positive().max(900_000).optional(),
+      maxOutputBytes: z.number().int().positive().max(1_048_576).optional(),
+    },
+  }, async ({ command, cwd, timeoutMs, maxOutputBytes }, extra) => guarded(() => safely(async () => {
+    assertAdminCallerAllowed(extra);
+    return await prepareAdminCommand({
+      command,
+      ...(cwd ? { cwd } : {}),
+      ...(timeoutMs ? { timeoutMs } : {}),
+      ...(maxOutputBytes ? { maxOutputBytes } : {}),
+      requester: { clientId: adminCallerClientId(extra)!, ...(adminCallerSubject(extra) ? { subject: adminCallerSubject(extra)! } : {}) },
+    });
+  })));
+
+  server.registerTool("admin.command.execute", {
+    title: "Execute approved privileged command",
+    description: "Execute a previously prepared root-shell command. Only call this after the user explicitly approves the exact command, working directory and timeout shown by admin.command.prepare in a separate conversation turn. Never infer approval from a general request to implement this feature or from the presence of the token. The token is short-lived and single-use.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    inputSchema: { approvalToken: z.string().regex(/^[a-f0-9]{64}$/), confirm: z.literal(true) },
+  }, async ({ approvalToken, confirm }, extra) => guarded(() => safely(async () => {
+    assertAdminCallerAllowed(extra);
+    return await executeApprovedAdminCommand(approvalToken, confirm, {
+      clientId: adminCallerClientId(extra)!,
+      ...(adminCallerSubject(extra) ? { subject: adminCallerSubject(extra)! } : {}),
+    });
+  })));
 
   server.registerTool("runtime.acceptance", {
     title: "Rootless runtime acceptance",
