@@ -289,6 +289,19 @@ describe('project-service bind mount targets', () => {
     expect(() => ensureProjectServiceMountpoints(release, storage)).toThrow('canonical real directory');
     expect(await fs.readdir(outside)).toEqual([]);
   });
+
+  it('rejects symlinked persistent storage descendants rather than creating directories outside storage', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'vps-project-storage-mountpoints-link-'));
+    const release = path.join(root, 'release');
+    const storage = path.join(root, 'storage');
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(release);
+    await fs.mkdir(storage);
+    await fs.mkdir(outside);
+    await fs.symlink(outside, path.join(storage, 'app'));
+    expect(() => ensureProjectServiceMountpoints(release, storage)).toThrow('canonical real directory');
+    expect(await fs.readdir(outside)).toEqual([]);
+  });
 });
 
 describe('project runtime environment symlink', () => {
