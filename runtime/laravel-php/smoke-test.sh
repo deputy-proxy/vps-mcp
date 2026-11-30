@@ -15,6 +15,9 @@ output="$(docker run --rm \
   --entrypoint sh \
   "$image" -eu -c '
     test "$(id -u)" -ne 0
+    test -d /app/storage
+    test -d /app/bootstrap/cache
+    test -d /app/storage/logs
     php -v
     php -m
     composer --version --no-ansi

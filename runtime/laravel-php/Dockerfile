@@ -34,6 +34,7 @@ RUN npm install --global npm@12.2.3 && npm cache clean --force
 
 FROM docker.io/library/php:8.4.28-fpm-bookworm@sha256:1472c4a0440979669c27e93c6f60f80107cf49e285d326780f29bedd5393501b AS runtime
 
+# Pre-create nested project bind-mount targets before the read-only rootfs is applied.
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
@@ -48,7 +49,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 app \
     && useradd --uid 10001 --gid app --home-dir /app --create-home --shell /usr/sbin/nologin app \
-    && install -d -o app -g app /app
+    && install -d -o app -g app /app /app/storage /app/bootstrap /app/bootstrap/cache /app/storage/logs
 
 COPY --from=php-build /usr/local/lib/php/extensions/ /usr/local/lib/php/extensions/
 COPY --from=php-build /usr/local/etc/php/conf.d/ /usr/local/etc/php/conf.d/

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isMountpoint, projectEnvironmentMissingNoop, ensureProjectRuntimeEnvSymlink, ensureProjectServiceMountpoints, projectRuntimeAclPlan, projectRuntimeHostUid, projectRuntimeSubuidRange, projectRuntimeStaleUidAclEntries, projectDirectoryAclIsSafe, resolveProjectServicePaths, validateSharedMysqlQuotaSize } from './vps-sandbox-quota-helper.mjs';
+import { isMountpoint, projectEnvironmentMissingNoop, ensureProjectRuntimeEnvSymlink, ensureProjectServiceMountpoints, projectRuntimeAclPlan, projectRuntimeHostUid, projectRuntimeSubuidRange, projectRuntimeStaleUidAclEntries, projectDirectoryAclIsSafe, projectServiceMountpointPlan, resolveProjectServicePaths, validateSharedMysqlQuotaSize } from './vps-sandbox-quota-helper.mjs';
 
 const repositoryId = 'deputy-proxy-vps-mcp';
 const releaseId = '134e5321-b4d7-4d4f-be92-ce56a984adaa';
@@ -79,6 +79,22 @@ describe('retirement after prior environment-root removal', () => {
     expect(projectEnvironmentMissingNoop(repositoryId, '134e5321-b4d7-4d4f-be92-ce56a984adaa', {
       roots: [{ root: projectRoot, owner: 'vps-mcp' }], stagingRoot: path.join(root, 'staging'), isMountpoint: () => false,
     })).toBe(false);
+  });
+});
+
+describe('project service mountpoint plan', () => {
+  it('places nested bind-mount targets in the release and persistent storage trees', () => {
+    expect(projectServiceMountpointPlan('/project/releases/release-id', '/project/storage')).toEqual({
+      releaseStorage: '/project/releases/release-id/storage',
+      releaseBootstrap: '/project/releases/release-id/bootstrap',
+      releaseCache: '/project/releases/release-id/bootstrap/cache',
+      storageLogs: '/project/storage/logs',
+    });
+  });
+
+  it('rejects relative project mountpoint roots', () => {
+    expect(() => projectServiceMountpointPlan('release', '/project/storage')).toThrow('absolute paths');
+    expect(() => projectServiceMountpointPlan('/project/release', 'storage')).toThrow('absolute paths');
   });
 });
 
@@ -270,6 +286,19 @@ describe('project-service bind mount targets', () => {
     await fs.mkdir(storage);
     await fs.mkdir(outside);
     await fs.symlink(outside, path.join(release, 'bootstrap'));
+    expect(() => ensureProjectServiceMountpoints(release, storage)).toThrow('canonical real directory');
+    expect(await fs.readdir(outside)).toEqual([]);
+  });
+
+  it('rejects symlinked persistent storage descendants rather than creating directories outside storage', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'vps-project-storage-mountpoints-link-'));
+    const release = path.join(root, 'release');
+    const storage = path.join(root, 'storage');
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(release);
+    await fs.mkdir(storage);
+    await fs.mkdir(outside);
+    await fs.symlink(outside, path.join(storage, 'app'));
     expect(() => ensureProjectServiceMountpoints(release, storage)).toThrow('canonical real directory');
     expect(await fs.readdir(outside)).toEqual([]);
   });
