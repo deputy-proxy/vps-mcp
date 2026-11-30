@@ -1,7 +1,7 @@
 import net from 'node:net';
 import { randomUUID } from 'node:crypto';
 
-export type WorkloadType = 'task' | 'project-service' | 'project-dependency';
+export type WorkloadType = 'task' | 'project-service' | 'project-dependency' | 'shared-service';
 export type RuntimeResources = { cpuMilli?: number; memoryMiB?: number; pids?: number; diskMiB?: number };
 export type SandboxRuntimeRequest =
   | { operation: 'image.inspect' | 'image.pull'; image: string }
@@ -19,6 +19,10 @@ export type SandboxRuntimeRequest =
       workspaceAccess?: 'read-only' | 'read-write';
       command?: string[];
     }
+  | { operation: 'shared-mysql.ensure' | 'shared-mysql.inspect' | 'shared-mysql.stop' | 'shared-mysql.recover' }
+  | { operation: 'shared-mysql.project.prepare'; repositoryId: string; environmentId: string; redisEnabled: boolean }
+  | { operation: 'shared-mysql.project.inspect' | 'shared-mysql.project.provision' | 'shared-mysql.project.revoke'; repositoryId: string; environmentId: string }
+  | { operation: 'shared-mysql.project.retire'; repositoryId: string; environmentId: string; confirm: true }
   | { operation: 'project-dependency.prepare-secrets'; repositoryId: string; environmentId: string; mysqlEnabled: boolean; redisEnabled: boolean }
   | { operation: 'project-dependency.create'; workloadId: string; environmentId: string; repositoryId: string; dependency: 'mysql' | 'redis'; image: string; resources: RuntimeResources & { diskMiB: number }; reservationResources: RuntimeResources & { diskMiB: number }; restartPolicy: 'no' | 'always' | 'unless-stopped'; podName: string }
   | { operation: 'project-dependency.inspect' | 'project-dependency.start' | 'project-dependency.stop'; workloadId: string }
@@ -26,9 +30,10 @@ export type SandboxRuntimeRequest =
   | { operation: 'project-dependency.recover' }
   | { operation: 'project-backup.create'; repositoryId: string; environmentId: string; profileId: string; profileVersion: number; applicationWorkloadId: string; enabledDependencies: Array<'mysql' | 'redis'>; backupId: string }
   | { operation: 'project-backup.restore'; repositoryId: string; environmentId: string; profileId: string; profileVersion: number; applicationWorkloadId: string; enabledDependencies: Array<'mysql' | 'redis'>; backupId: string; confirm: true }
-  | { operation: 'project-service.create'; workloadId: string; environmentId: string; profileId: string; profileVersion: number; dependencies: Array<{ name: 'mysql' | 'redis'; workloadId: string }>; repositoryId: string; releaseId: string; image: string; resources: RuntimeResources & { diskMiB: number }; reservationResources: RuntimeResources & { diskMiB: number }; restartPolicy: 'no' | 'always' | 'unless-stopped'; command?: string[] }
+  | { operation: 'project-service.create'; workloadId: string; environmentId: string; profileId: string; profileVersion: number; dependencies: Array<{ name: 'mysql' | 'redis'; workloadId?: string; serviceId?: string; image: string; resources: RuntimeResources & { diskMiB: number }; scope: 'shared' | 'project'; credentialMode: string; isolation: string; restartPolicy?: 'no' | 'always' | 'unless-stopped'; databaseQuotaMiB?: number; maxConnections?: number }>; repositoryId: string; releaseId: string; image: string; resources: RuntimeResources & { diskMiB: number }; reservationResources: RuntimeResources & { diskMiB: number }; restartPolicy: 'no' | 'always' | 'unless-stopped'; command?: string[] }
   | { operation: 'project-service.inspect' | 'project-service.start' | 'project-service.stop'; workloadId: string }
-  | { operation: 'project-service.remove'; workloadId: string; repositoryId: string; releaseId: string }
+  | { operation: 'project-service.remove'; workloadId: string; repositoryId: string; releaseId: string; sharedMysqlEnabled?: boolean }
+  | { operation: 'project-environment.workloads.cleanup'; repositoryId: string }
   | { operation: 'container.inspect' | 'container.logs'; workloadId: string }
   | { operation: 'container.start' | 'container.stop' | 'container.remove'; workloadId: string; expectedWorkloadType: 'task' }
   | { operation: 'container.list' }
@@ -82,14 +87,47 @@ export function validateSandboxRuntimeRequest(request: SandboxRuntimeRequest): v
     if (!UUID.test(request.leaseId)) throw new Error('Invalid workspace write lease ID');
     return;
   }
+  if (['shared-mysql.ensure','shared-mysql.inspect','shared-mysql.stop','shared-mysql.recover'].includes(request.operation)) return;
+  if (request.operation === 'shared-mysql.project.prepare' || request.operation === 'shared-mysql.project.inspect'
+    || request.operation === 'shared-mysql.project.provision' || request.operation === 'shared-mysql.project.revoke'
+    || request.operation === 'shared-mysql.project.retire') {
+    if (!REPOSITORY_ID.test(request.repositoryId)) throw new Error('Invalid repository ID for shared MySQL project operation');
+    if (!UUID.test(request.environmentId)) throw new Error('Invalid environment ID for shared MySQL project operation');
+    if (request.operation === 'shared-mysql.project.prepare' && typeof request.redisEnabled !== 'boolean') throw new Error('redisEnabled must be a boolean');
+    if (request.operation === 'shared-mysql.project.retire' && request.confirm !== true) throw new Error('Shared MySQL database retirement requires confirm=true');
+    return;
+  }
+  if (request.operation === 'project-dependency.prepare-secrets') {
+    if (!REPOSITORY_ID.test(request.repositoryId)) throw new Error('Invalid project dependency repository ID');
+    if (!UUID.test(request.environmentId)) throw new Error('Invalid project dependency environment ID');
+    if (typeof request.mysqlEnabled !== 'boolean' || typeof request.redisEnabled !== 'boolean') {
+      throw new Error('Dependency enabled flags must be booleans');
+    }
+    if (request.mysqlEnabled) throw new Error('Per-project MySQL secret preparation is deprecated; use shared MySQL project preparation');
+    return;
+  }
   if (request.operation === 'audit.list') {
     if (request.limit !== undefined && (!Number.isInteger(request.limit) || request.limit < 1 || request.limit > 500)) throw new Error('limit must be between 1 and 500');
     return;
   }
+  if (request.operation === 'project-dependency.create' && request.dependency !== 'redis') throw new Error('Per-project MySQL dependency containers are deprecated; use the centrally managed shared MySQL service');
   if (request.operation === 'project-service.create') {
     if (!UUID.test(request.workloadId)) throw new Error('Invalid project-service workload ID');
     if (!REPOSITORY_ID.test(request.repositoryId)) throw new Error('Invalid project-service repository ID');
-    if (!UUID.test(request.releaseId)) throw new Error('Invalid project release ID');
+    if (!UUID.test(request.releaseId) || !UUID.test(request.environmentId)) throw new Error('Invalid project release or environment ID');
+    if (!/^[a-z][a-z0-9-]{1,63}$/.test(request.profileId) || !Number.isInteger(request.profileVersion) || request.profileVersion < 1 || request.profileVersion > 1000) throw new Error('Invalid project-service profile identity');
+    if (!Array.isArray(request.dependencies) || new Set(request.dependencies.map((item) => item.name)).size !== request.dependencies.length
+      || request.dependencies.some((item) => !item || !['mysql','redis'].includes(item.name) || !IMAGE_DIGEST.test(item.image)
+        || !['shared','project'].includes(item.scope) || typeof item.credentialMode !== 'string' || typeof item.isolation !== 'string'
+        || !item.resources || (['cpuMilli','memoryMiB','pids','diskMiB'] as const).some((key) => !Number.isInteger(item.resources[key]) || Number(item.resources[key]) < 0))) throw new Error('Invalid project-service dependency manifest');
+    if (request.dependencies.some((item) => item.name === 'mysql' && (item.scope !== 'shared' || item.serviceId !== 'shared-mysql-v1' || item.workloadId !== undefined
+      || item.credentialMode !== 'project-database-user' || item.isolation !== 'shared-service-unix-socket' || item.databaseQuotaMiB !== 1536 || item.maxConnections !== 12
+      || (['cpuMilli','memoryMiB','pids','diskMiB'] as const).some((key) => item.resources[key] !== 0)))) throw new Error('New MySQL project dependencies must use the shared service and per-project database grants');
+    if (request.dependencies.some((item) => item.name === 'redis' && (item.scope !== 'project' || item.serviceId !== undefined || !item.workloadId || !UUID.test(item.workloadId)
+      || item.credentialMode !== 'mounted-secret-file' || item.isolation !== 'project-private-network-and-instance' || item.restartPolicy !== 'no'))) throw new Error('Redis must remain a project-scoped optional dependency');
+    if (request.dependencies.some((item) => item.name === 'redis' && (item.resources.cpuMilli !== 200 || item.resources.memoryMiB !== 256 || item.resources.pids !== 64 || item.resources.diskMiB !== 1024))) throw new Error('Redis resource reservation does not match the approved project dependency profile');
+    if (request.profileId === 'laravel-php' && (request.profileVersion < 5 || !request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === 'shared-mysql-v1'))) throw new Error('New Laravel workloads require laravel-php@5 or later and shared MySQL');
+    if (request.profileId === 'project-dependency-acceptance' && (request.profileVersion < 2 || !request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === 'shared-mysql-v1'))) throw new Error('The legacy per-project MySQL acceptance profile is retired; use version 2');
     if (!IMAGE_DIGEST.test(request.image)) throw new Error('Image must be pinned by sha256 digest');
     validateResources(request.resources);
     validateResources(request.reservationResources);
@@ -107,6 +145,10 @@ export function validateSandboxRuntimeRequest(request: SandboxRuntimeRequest): v
   if (request.operation === 'project-service.inspect' || request.operation === 'project-service.start'
     || request.operation === 'project-service.stop') {
     if (!UUID.test(request.workloadId)) throw new Error('Invalid project-service workload ID');
+    return;
+  }
+  if (request.operation === 'project-environment.workloads.cleanup') {
+    if (!REPOSITORY_ID.test(request.repositoryId)) throw new Error('Invalid repository ID');
     return;
   }
   if (request.operation === 'project-service.remove') {
@@ -301,6 +343,13 @@ export interface SandboxRuntimeAdapter {
   pullImage(image: string): Promise<{ image: string; pulled: true; output: string }>;
   createWorkload(input: Omit<Extract<SandboxRuntimeRequest, { operation: 'container.create' }>, 'operation' | 'workspacePath'>): Promise<RuntimeWorkloadRecord>;
   prepareProjectDependencySecrets(input: { repositoryId: string; environmentId: string; mysqlEnabled: boolean; redisEnabled: boolean }): Promise<Record<string, unknown>>;
+  prepareSharedMysqlProject(input: { repositoryId: string; environmentId: string; redisEnabled: boolean }): Promise<Record<string, unknown>>;
+  ensureSharedMysqlService(): Promise<Record<string, unknown>>;
+  inspectSharedMysqlService(): Promise<Record<string, unknown>>;
+  stopSharedMysqlService(): Promise<Record<string, unknown>>;
+  inspectSharedMysqlProjectDatabase(input: { repositoryId: string; environmentId: string }): Promise<Record<string, unknown>>;
+  revokeSharedMysqlProjectDatabase(input: { repositoryId: string; environmentId: string }): Promise<Record<string, unknown>>;
+  retireSharedMysqlProjectDatabase(input: { repositoryId: string; environmentId: string; confirm: true }): Promise<Record<string, unknown>>;
   createProjectDependencyWorkload(input: { workloadId: string; environmentId: string; repositoryId: string; dependency: 'mysql' | 'redis'; image: string; resources: RuntimeResources & { diskMiB: number }; reservationResources: RuntimeResources & { diskMiB: number }; restartPolicy: 'no' | 'always' | 'unless-stopped'; podName: string }): Promise<{ workload: RuntimeWorkloadRecord }>;
   inspectProjectDependencyWorkload(workloadId: string): Promise<Record<string, unknown>>;
   startProjectDependencyWorkload(workloadId: string): Promise<Record<string, unknown>>;
@@ -309,11 +358,12 @@ export interface SandboxRuntimeAdapter {
   recoverProjectDependencyWorkloads(): Promise<Record<string, unknown>>;
   createProjectEnvironmentBackup(input: { repositoryId: string; environmentId: string; profileId: string; profileVersion: number; applicationWorkloadId: string; enabledDependencies: Array<'mysql' | 'redis'>; backupId: string }): Promise<Record<string, unknown>>;
   restoreProjectEnvironmentBackup(input: { repositoryId: string; environmentId: string; profileId: string; profileVersion: number; applicationWorkloadId: string; enabledDependencies: Array<'mysql' | 'redis'>; backupId: string; confirm: true }): Promise<Record<string, unknown>>;
-  createProjectServiceWorkload(input: { workloadId: string; environmentId: string; profileId: string; profileVersion: number; dependencies: Array<{ name: 'mysql' | 'redis'; workloadId: string }>; repositoryId: string; releaseId: string; image: string; resources: RuntimeResources & { diskMiB: number }; reservationResources: RuntimeResources & { diskMiB: number }; restartPolicy: 'no' | 'always' | 'unless-stopped'; command?: string[] }): Promise<{ workload: RuntimeWorkloadRecord }>;
+  createProjectServiceWorkload(input: { workloadId: string; environmentId: string; profileId: string; profileVersion: number; dependencies: Array<{ name: 'mysql' | 'redis'; workloadId?: string; serviceId?: string; image: string; resources: RuntimeResources & { diskMiB: number }; scope: 'shared' | 'project'; credentialMode: string; isolation: string; restartPolicy?: 'no' | 'always' | 'unless-stopped'; databaseQuotaMiB?: number; maxConnections?: number }>; repositoryId: string; releaseId: string; image: string; resources: RuntimeResources & { diskMiB: number }; reservationResources: RuntimeResources & { diskMiB: number }; restartPolicy: 'no' | 'always' | 'unless-stopped'; command?: string[] }): Promise<{ workload: RuntimeWorkloadRecord }>;
   inspectProjectServiceWorkload(workloadId: string): Promise<{ workload: RuntimeWorkloadRecord; runtime: Record<string, unknown> | null; reconciliation?: string; health?: { status: "unknown" | "healthy" | "unhealthy"; checkedAt: string; checks: string[] } }>;
   startProjectServiceWorkload(workloadId: string): Promise<unknown>;
   stopProjectServiceWorkload(workloadId: string): Promise<unknown>;
-  removeProjectServiceWorkload(input: { workloadId: string; repositoryId: string; releaseId: string }): Promise<unknown>;
+  removeProjectServiceWorkload(input: { workloadId: string; repositoryId: string; releaseId: string; sharedMysqlEnabled?: boolean }): Promise<unknown>;
+  cleanupProjectEnvironmentWorkloads(repositoryId: string): Promise<Record<string, unknown>>;
   startWorkload(id: string, expectedType: 'task'): Promise<unknown>;
   inspectWorkload(id: string): Promise<unknown>;
   listWorkloads(): Promise<{ workloads: RuntimeWorkloadRecord[] }>;
@@ -372,6 +422,13 @@ export function createSandboxRuntimeAdapter(socketPath = SOCKET_PATH): SandboxRu
       }
       throw new Error('Generic workload creation is reserved for task sandboxes');
     },
+    prepareSharedMysqlProject: (input) => requestSandboxRuntime({ operation: 'shared-mysql.project.prepare', ...input }, socketPath),
+    ensureSharedMysqlService: () => requestSandboxRuntime({ operation: 'shared-mysql.ensure' }, socketPath),
+    inspectSharedMysqlService: () => requestSandboxRuntime({ operation: 'shared-mysql.inspect' }, socketPath),
+    stopSharedMysqlService: () => requestSandboxRuntime({ operation: 'shared-mysql.stop' }, socketPath),
+    inspectSharedMysqlProjectDatabase: (input) => requestSandboxRuntime({ operation: 'shared-mysql.project.inspect', ...input }, socketPath),
+    revokeSharedMysqlProjectDatabase: (input) => requestSandboxRuntime({ operation: 'shared-mysql.project.revoke', ...input }, socketPath),
+    retireSharedMysqlProjectDatabase: (input) => requestSandboxRuntime({ operation: 'shared-mysql.project.retire', ...input }, socketPath),
     prepareProjectDependencySecrets: (input) => requestSandboxRuntime({ operation: 'project-dependency.prepare-secrets', ...input }, socketPath),
     createProjectDependencyWorkload: (input) => requestSandboxRuntime({ operation: 'project-dependency.create', ...input }, socketPath),
     inspectProjectDependencyWorkload: (workloadId) => requestSandboxRuntime({ operation: 'project-dependency.inspect', workloadId }, socketPath),
@@ -386,6 +443,7 @@ export function createSandboxRuntimeAdapter(socketPath = SOCKET_PATH): SandboxRu
     startProjectServiceWorkload: (workloadId) => requestSandboxRuntime({ operation: 'project-service.start', workloadId }, socketPath),
     stopProjectServiceWorkload: (workloadId) => requestSandboxRuntime({ operation: 'project-service.stop', workloadId }, socketPath),
     removeProjectServiceWorkload: (input) => requestSandboxRuntime({ operation: 'project-service.remove', ...input }, socketPath),
+    cleanupProjectEnvironmentWorkloads: (repositoryId) => requestSandboxRuntime({ operation: 'project-environment.workloads.cleanup', repositoryId }, socketPath),
     startWorkload: (workloadId, expectedWorkloadType) => requestSandboxRuntime({ operation: 'container.start', workloadId, expectedWorkloadType }, socketPath),
     inspectWorkload: (workloadId) => requestSandboxRuntime({ operation: 'container.inspect', workloadId }, socketPath),
     listWorkloads: () => requestSandboxRuntime({ operation: 'container.list' }, socketPath),

@@ -8,8 +8,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { EXECUTION_POLICY, safeExecutionId, executionCommandMetadata, buildExecutionStartArgs, buildExecutionIdentityCheckScript, buildExecutionCancelScript, createExecutionRecord, executionRetentionActions, assertExecutionLogQuota, executionLogReadWindow } from './executions.mjs';
 import { promisify } from 'node:util';
 import { redactSensitiveText } from './secret-redaction.mjs';
-import { buildProjectPodCreateArgs, buildProjectPodMemberArgs, projectPodName, validateProjectPodInspection, validateProjectPodInfraInspection, validateProjectPodMemberInspection } from './project-pod.mjs';
-import { APPROVED_PROJECT_DEPENDENCY_IMAGES, APPROVED_PROJECT_SERVICE_IMAGES, buildProjectDependencyCreateArgs, dependencyHealthCommand, dependencyStagingPaths, projectDependencyWorkloadId, validateProjectDependencyInspection } from './project-dependency.mjs';
+import { buildProjectPodCreateArgs, buildProjectPodMemberArgs, projectPodName, projectWorkloadCgroupParent, validateProjectPodInspection, validateProjectPodRemovalInspection, validateProjectPodMigrationInspection, validateProjectPodInfraInspection, validateProjectPodMemberInspection, summarizeProjectPodInspection, summarizeProjectPodInfraInspection } from './project-pod.mjs';
+import { APPROVED_PROJECT_DEPENDENCY_IMAGES, APPROVED_PROJECT_SERVICE_IMAGES, DEPENDENCIES, PROJECT_DEPENDENCY_RESOURCES, assertProjectDependencyContainerCreationAllowed, buildProjectDependencyCreateArgs, dependencyHealthCommand, dependencyStagingPaths, projectDependencyInspectionExpectation, projectDependencyWorkloadId, validateProjectDependencyDeclaration, validateProjectDependencyInspection } from './project-dependency.mjs';
+import { SHARED_MYSQL_SERVICE, buildSharedMySqlCreateArgs, sharedProjectDatabaseIdentity, sharedProjectDatabaseProvisionSql, sharedProjectDatabaseRevokeSql, sharedProjectDatabaseRetireSql, assertSharedProjectDatabaseDump, sharedMySqlBootRecoveryAction, sharedMySqlEntrypointRecoveryAction, validateSharedMySqlInspection } from './shared-project-services.mjs';
 import { MAX_BACKUP_ARTIFACT_BYTES, createProjectBackupManifest, decodeProjectBackupKey, decryptProjectBackupArtifact, encryptProjectBackupArtifact, validateProjectBackupManifest, replaceProjectStorageContents } from './project-backup.mjs';
 import { resourceBudget, calculateResourceUsage, evaluateResourceRequest, cleanupEligibility, withDurableLocks, auditSafeValue, diskPressureLevel, operationReplayDecision, orphanContainerEligibility, staleLockIsReapable, staleTemporaryFile, createWorkloadReplayDecision, resourceReservationMatches } from './resource-governance.mjs';
 
@@ -34,7 +35,8 @@ const MAINTENANCE_FILE = '/var/lib/vps-sandbox/maintenance.json';
 const WORKSPACE_WRITE_LEASE_ROOT = '/var/lib/vps-sandbox/operations/workspace-write-leases';
 const WORKSPACE_WRITE_LEASE_TTL_MS = 30_000;
 const PODMAN = '/usr/bin/podman';
-const CGROUP_PARENT = '/system.slice/vps-sandbox-runtime.service';
+const SYSTEMD_RUN = '/usr/bin/systemd-run';
+const CGROUP_PARENT = projectWorkloadCgroupParent();
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -48,7 +50,7 @@ const activeExecutionStarts = new Set();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IMAGE_DIGEST = /^[a-z0-9][a-z0-9._/:+-]{0,180}@sha256:[a-f0-9]{64}$/i;
 const REPOSITORY_ID = /^[a-z0-9][a-z0-9._-]{1,199}$/i;
-const OPERATIONS = new Set(['image.inspect', 'image.pull', 'container.create', 'container.start', 'container.inspect', 'container.list', 'container.stop', 'container.remove', 'container.exec', 'container.logs', 'project-service.recover', 'project-dependency.prepare-secrets', 'project-dependency.create', 'project-dependency.inspect', 'project-dependency.start', 'project-dependency.stop', 'project-dependency.remove', 'project-dependency.recover', 'project-backup.create', 'project-backup.restore', 'project-service.create', 'project-service.inspect', 'project-service.start', 'project-service.stop', 'project-service.remove', 'dashboard.inventory', 'sandbox.exec', 'sandbox.fs.list', 'sandbox.fs.read', 'sandbox.fs.write', 'sandbox.execution.start', 'sandbox.execution.status', 'sandbox.execution.logs', 'sandbox.execution.cancel', 'sandbox.execution.list', 'resource.inspect', 'resource.reserve', 'resource.release', 'sandbox.retention.set', 'cleanup.preview', 'cleanup.run', 'cleanup.pause', 'workspace.write.begin', 'workspace.write.finish', 'audit.list']);
+const OPERATIONS = new Set(['shared-mysql.ensure','shared-mysql.inspect','shared-mysql.stop','shared-mysql.recover','shared-mysql.project.prepare','shared-mysql.project.inspect','shared-mysql.project.provision','shared-mysql.project.revoke','shared-mysql.project.retire','image.inspect', 'image.pull', 'container.create', 'container.start', 'container.inspect', 'container.list', 'container.stop', 'container.remove', 'container.exec', 'container.logs', 'project-service.recover', 'project-dependency.prepare-secrets', 'project-dependency.create', 'project-dependency.inspect', 'project-dependency.start', 'project-dependency.stop', 'project-dependency.remove', 'project-dependency.recover', 'project-backup.create', 'project-backup.restore', 'project-service.create', 'project-service.inspect', 'project-service.start', 'project-service.stop', 'project-service.remove', 'project-environment.workloads.cleanup', 'dashboard.inventory', 'sandbox.exec', 'sandbox.fs.list', 'sandbox.fs.read', 'sandbox.fs.write', 'sandbox.execution.start', 'sandbox.execution.status', 'sandbox.execution.logs', 'sandbox.execution.cancel', 'sandbox.execution.list', 'resource.inspect', 'resource.reserve', 'resource.release', 'sandbox.retention.set', 'cleanup.preview', 'cleanup.run', 'cleanup.pause', 'workspace.write.begin', 'workspace.write.finish', 'audit.list']);
 let operationQueue = Promise.resolve();
 const ACTIVE_STATES = new Set(['creating', 'created', 'starting', 'running', 'stopping', 'stopped', 'removing', 'error']);
 const KNOWN_WORKLOAD_STATES = new Set([...ACTIVE_STATES, 'removed', 'unknown']);
@@ -103,8 +105,15 @@ export function expectedProjectServiceMountSources(repositoryId, releaseId, root
       cache: path.join(environment, 'cache'),
       logs: path.join(environment, 'logs'),
       runtimeConfig: path.join(environment, 'secrets', 'application'),
+      mysqlSocket: SHARED_MYSQL_SERVICE.hostSocketRoot,
     };
   });
+}
+export function hasExactlyOneCanonicalProjectServiceMountSource(expectedSources, key, mountedSource) {
+  const matches = new Set(expectedSources
+    .map((sources) => sources[key])
+    .filter((source) => source === mountedSource));
+  return matches.size === 1;
 }
 export function isLegacyProjectServiceMountLayout(projectMounts) {
   return Boolean(projectMounts && typeof projectMounts === 'object' && !Array.isArray(projectMounts)
@@ -118,17 +127,21 @@ export function projectServiceMountLayout(projectMounts, repositoryId, workloadI
   const legacy = isLegacyProjectServiceMountLayout(projectMounts);
   const expected = legacy
     ? { release: base + '/release', storage: base + '/storage', cache: base + '/cache', logs: base + '/logs' }
-    : { release: base + '/release', storage: base + '/storage', cache: base + '/cache', logs: base + '/logs', runtimeConfig: base + '/runtime-config' };
+    : { release: base + '/release', storage: base + '/storage', cache: base + '/cache', logs: base + '/logs', runtimeConfig: base + '/runtime-config', ...(projectMounts.mysqlSocket ? { mysqlSocket: base + '/mysql-socket' } : {}) };
   for (const [key, target] of Object.entries(expected)) {
     assert(projectMounts[key] === target, 'Project-service mount path is not canonical');
   }
   if (!legacy) assert(projectMounts.runtimeEnv === base + '/runtime-config/runtime.env', 'Project runtime environment path is not canonical');
+  if (projectMounts.mysqlSocket !== undefined) assert(projectMounts.mysqlSocket === base + '/mysql-socket', 'Shared MySQL socket mount path is not canonical');
   return { legacy, expected };
 }
 export function assertProjectServiceStartable(record) {
   assert(record?.workloadType === 'project-service', 'Project-service operation cannot target a task workload');
   assert(!isLegacyProjectServiceMountLayout(record.projectMounts),
     'Project-service uses legacy mounts without an isolated runtime environment; reprovision with the current profile before starting');
+  assert(!(record.dependencies ?? []).some((item) => item.name === 'mysql' && item.workloadId)
+    && !(record.profileId === 'project-dependency-acceptance' && record.profileVersion < 2),
+  'Legacy per-project MySQL environments cannot be started; migrate to the centrally managed shared MySQL service');
 }
 function safeRestartPolicy(value = 'no') { assert(value === 'no' || value === 'unless-stopped', 'Unsupported project-service restart policy'); return value; }
 function safeArgv(value) {
@@ -172,6 +185,15 @@ export function parseRuntimeRequest(raw) {
     'container.exec': ['operation', 'workloadId', 'command', 'timeoutMs'],
     'container.logs': ['operation', 'workloadId'],
     'project-service.recover': ['operation'],
+    'shared-mysql.ensure': ['operation'],
+    'shared-mysql.inspect': ['operation'],
+    'shared-mysql.stop': ['operation'],
+    'shared-mysql.recover': ['operation'],
+    'shared-mysql.project.prepare': ['operation', 'repositoryId', 'environmentId', 'redisEnabled'],
+    'shared-mysql.project.inspect': ['operation', 'repositoryId', 'environmentId'],
+    'shared-mysql.project.provision': ['operation', 'repositoryId', 'environmentId'],
+    'shared-mysql.project.revoke': ['operation', 'repositoryId', 'environmentId'],
+    'shared-mysql.project.retire': ['operation', 'repositoryId', 'environmentId', 'confirm'],
     'project-dependency.prepare-secrets': ['operation', 'repositoryId', 'environmentId', 'mysqlEnabled', 'redisEnabled'],
     'project-dependency.create': ['operation', 'workloadId', 'environmentId', 'repositoryId', 'dependency', 'image', 'resources', 'reservationResources', 'restartPolicy', 'podName'],
     'project-dependency.inspect': ['operation', 'workloadId'],
@@ -185,7 +207,8 @@ export function parseRuntimeRequest(raw) {
     'project-service.inspect': ['operation', 'workloadId'],
     'project-service.start': ['operation', 'workloadId'],
     'project-service.stop': ['operation', 'workloadId'],
-    'project-service.remove': ['operation', 'workloadId', 'repositoryId', 'releaseId'],
+    'project-service.remove': ['operation', 'workloadId', 'repositoryId', 'releaseId', 'sharedMysqlEnabled'],
+    'project-environment.workloads.cleanup': ['operation', 'repositoryId'],
     'sandbox.exec': ['operation', 'sandboxId', 'operationId', 'command', 'cwd', 'timeoutMs', 'maxOutputBytes', 'env'],
     'sandbox.fs.list': ['operation', 'sandboxId', 'path'],
     'sandbox.fs.read': ['operation', 'sandboxId', 'path'],
@@ -211,10 +234,17 @@ export function parseRuntimeRequest(raw) {
   if (request.operation === 'project-dependency.prepare-secrets') {
     safeRepositoryId(request.repositoryId); safeId(request.environmentId);
     assert(typeof request.mysqlEnabled === 'boolean' && typeof request.redisEnabled === 'boolean', 'Dependency enabled flags must be booleans');
+    assert(request.mysqlEnabled === false, 'Per-project MySQL secret preparation is deprecated; use shared MySQL project preparation');
   }
+  if (['shared-mysql.project.prepare','shared-mysql.project.inspect','shared-mysql.project.provision','shared-mysql.project.revoke','shared-mysql.project.retire'].includes(request.operation)) {
+    safeRepositoryId(request.repositoryId); safeId(request.environmentId);
+    if (request.operation === 'shared-mysql.project.prepare') assert(typeof request.redisEnabled === 'boolean', 'redisEnabled must be a boolean');
+    if (request.operation === 'shared-mysql.project.retire') assert(request.confirm === true, 'Shared MySQL database retirement requires confirm=true');
+  }
+
   if (request.operation === 'project-dependency.create') {
     safeId(request.workloadId); safeId(request.environmentId); safeRepositoryId(request.repositoryId);
-    assert(request.dependency === 'mysql' || request.dependency === 'redis', 'Unsupported project dependency');
+    assertProjectDependencyContainerCreationAllowed(request.dependency);
     assert(request.restartPolicy === 'no', 'Project dependencies must use restart=no so ordered recovery controls startup');
     assert(projectDependencyWorkloadId(request.environmentId, request.dependency) === request.workloadId, 'Project dependency workload ID does not match its environment and dependency identity');
     safeImage(request.image);
@@ -243,7 +273,13 @@ export function parseRuntimeRequest(raw) {
     if (request.operation === 'project-backup.restore') assert(request.confirm === true, 'Project backup restore requires confirm=true');
   }
   if (request.operation === 'project-service.create') {
-    safeId(request.workloadId); safeRepositoryId(request.repositoryId); safeId(request.releaseId);
+    safeId(request.workloadId); safeRepositoryId(request.repositoryId); safeId(request.releaseId); safeId(request.environmentId);
+    assert(typeof request.profileId === 'string' && /^[a-z][a-z0-9-]{1,63}$/.test(request.profileId)
+      && Number.isInteger(request.profileVersion) && request.profileVersion >= 1 && request.profileVersion <= 1000, 'Project-service profile identity is invalid');
+    assert(Array.isArray(request.dependencies) && new Set(request.dependencies.map((item) => item.name)).size === request.dependencies.length
+      && request.dependencies.every((item) => isValidNewProjectServiceDependency(item, request.environmentId)), 'New project-service workloads must use shared MySQL and project-scoped Redis only');
+    if (request.profileId === 'laravel-php') assert(request.profileVersion >= 5 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'New Laravel workloads require laravel-php@5 or later and the shared MySQL service');
+    if (request.profileId === 'project-dependency-acceptance') assert(request.profileVersion >= 2 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'The legacy per-project MySQL acceptance profile is retired; use version 2 with shared MySQL');
     safeImage(request.image);
     assert(request.resources && typeof request.resources === 'object' && !Array.isArray(request.resources), 'Project-service resource reservation is required');
     const resourceKeys = ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB'];
@@ -262,10 +298,12 @@ export function parseRuntimeRequest(raw) {
     }
   }
   if (['project-service.inspect','project-service.start','project-service.stop'].includes(request.operation)) safeId(request.workloadId);
+  if (request.operation === 'project-environment.workloads.cleanup') safeRepositoryId(request.repositoryId);
   if (request.operation === 'project-service.remove') {
     safeId(request.workloadId);
     safeRepositoryId(request.repositoryId);
     safeReleaseId(request.releaseId);
+    if (request.sharedMysqlEnabled !== undefined) assert(typeof request.sharedMysqlEnabled === 'boolean', 'sharedMysqlEnabled must be a boolean');
   }
   if (request.operation === 'container.create') {
     assert(request.workloadType === 'task', 'Generic container.create is reserved for task workloads');
@@ -358,23 +396,23 @@ async function applyProjectEnvironmentDiskQuota(repositoryId, workloadId, diskMi
     'SANDBOX_PROJECT_QUOTA_FAILED: quota broker did not confirm the requested project disk limit');
   return result;
 }
-async function stageProjectServiceMounts(repositoryId, workloadId, releaseId) {
-  const result = await quotaBrokerRequest({ operation: 'stage-project', repositoryId, workloadId, releaseId });
+async function stageProjectServiceMounts(repositoryId, workloadId, releaseId, sharedMysqlEnabled = false) {
+  const result = await quotaBrokerRequest({ operation: 'stage-project', repositoryId, workloadId, releaseId, sharedMysqlEnabled });
   const base = '/var/lib/vps-sandbox-mounts/projects/' + repositoryId + '/' + workloadId;
-  const expected = { release: base + '/release', storage: base + '/storage', cache: base + '/cache', logs: base + '/logs', runtimeConfig: base + '/runtime-config', runtimeEnv: base + '/runtime-config/runtime.env' };
+  const expected = { release: base + '/release', storage: base + '/storage', cache: base + '/cache', logs: base + '/logs', runtimeConfig: base + '/runtime-config', ...(sharedMysqlEnabled ? { mysqlSocket: base + '/mysql-socket' } : {}), runtimeEnv: base + '/runtime-config/runtime.env' };
   assert(result.ok === true && result.repositoryId === repositoryId && result.workloadId === workloadId && result.releaseId === releaseId
     && JSON.stringify({ ...result.stagedPaths, runtimeEnv: result.stagedPaths?.runtimeEnv }) === JSON.stringify(expected), 'SANDBOX_PROJECT_MOUNT_FAILED: quota broker returned invalid project mount paths');
   return { releaseId, ...expected };
 }
-async function unstageProjectServiceMounts(repositoryId, workloadId, releaseId) {
-  const result = await quotaBrokerRequest({ operation: 'unstage-project', repositoryId, workloadId, releaseId });
+async function unstageProjectServiceMounts(repositoryId, workloadId, releaseId, sharedMysqlEnabled = false) {
+  const result = await quotaBrokerRequest({ operation: 'unstage-project', repositoryId, workloadId, releaseId, sharedMysqlEnabled });
   assert(result.ok === true && result.unstaged === true && result.repositoryId === repositoryId && result.workloadId === workloadId && result.releaseId === releaseId,
     'SANDBOX_PROJECT_MOUNT_FAILED: quota broker returned an invalid project unmount result');
   return result;
 }
 async function releaseProjectServiceMounts(record) {
   if (record.workloadType === 'project-service' && record.projectMounts?.releaseId) {
-    await unstageProjectServiceMounts(record.repositoryId, record.id, record.projectMounts.releaseId);
+    await unstageProjectServiceMounts(record.repositoryId, record.id, record.projectMounts.releaseId, Boolean(record.projectMounts.mysqlSocket));
   }
 }
 
@@ -484,6 +522,25 @@ async function readRecord(id) {
   assert(record.id === safeId(id), 'Workload record identity mismatch');
   return record;
 }
+function isValidProjectServiceDependency(item, environmentId, allowLegacyMysql = true) {
+  if (!item || !['mysql', 'redis'].includes(item.name)) return false;
+  if (item.name === 'mysql' && item.serviceId !== undefined) return item.serviceId === SHARED_MYSQL_SERVICE.id && item.workloadId === undefined;
+  if (item.name === 'mysql' && !allowLegacyMysql) return false;
+  return item.serviceId === undefined && item.workloadId === projectDependencyWorkloadId(environmentId, item.name);
+}
+function isValidNewProjectServiceDependency(item, environmentId) {
+  if (!isValidProjectServiceDependency(item, environmentId, false)) return false;
+  const keys = ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB'];
+  if (item.name === 'mysql') return item.serviceId === SHARED_MYSQL_SERVICE.id && item.image === SHARED_MYSQL_SERVICE.image
+    && item.scope === 'shared' && item.credentialMode === 'project-database-user'
+    && item.isolation === 'shared-service-unix-socket' && item.databaseQuotaMiB === SHARED_MYSQL_SERVICE.projectDatabaseQuotaMiB
+    && item.maxConnections === SHARED_MYSQL_SERVICE.projectMaxConnections && item.restartPolicy === undefined
+    && keys.every((key) => item.resources?.[key] === 0);
+  return item.name === 'redis' && item.scope === 'project' && item.image === APPROVED_PROJECT_DEPENDENCY_IMAGES[1]
+    && item.credentialMode === 'mounted-secret-file' && item.isolation === 'project-private-network-and-instance'
+    && item.restartPolicy === 'no' && keys.every((key) => item.resources?.[key] === PROJECT_DEPENDENCY_RESOURCES.redis[key]);
+}
+
 async function readWorkloadRecords(options = {}) {
   if (options.ensureDirectory !== false) await ensureDataDir();
   const entries = await fs.readdir(DATA_DIR, { withFileTypes: true }).catch((error) => {
@@ -496,14 +553,14 @@ async function readWorkloadRecords(options = {}) {
     try {
       assert(entry.isDirectory() && !entry.isSymbolicLink(), 'Workload record path is not a real directory');
       const record = await readRecord(entry.name);
-      assert(['task', 'project-service', 'project-dependency'].includes(record.workloadType), 'Workload record has an invalid workload type');
+      assert(['task', 'project-service', 'project-dependency', 'shared-service'].includes(record.workloadType), 'Workload record has an invalid workload type');
       safeRepositoryId(record.repositoryId);
       assert(KNOWN_WORKLOAD_STATES.has(record.status), 'Workload record has an invalid lifecycle state');
       assert(record.network === 'none' || (record.workloadType === 'task' && record.network === 'slirp4netns:allow_host_loopback=true'), 'Workload record has an unsupported network boundary');
       assert(record.runtimeId === null || record.runtimeId === undefined || /^[a-f0-9]{12,64}$/i.test(record.runtimeId), 'Workload record runtime ID is invalid');
       const validNetworkPolicy = record.workloadType === 'task'
         ? (record.network === 'none' ? ['task-no-egress', undefined] : ['task-restricted-egress'])
-        : ['project-private-no-egress', undefined];
+        : record.workloadType === 'shared-service' ? ['shared-service-no-network'] : ['project-private-no-egress', undefined];
       assert(validNetworkPolicy.includes(record.networkPolicy), 'Workload record has an invalid network policy');
       if (record.worktreeId !== undefined) safeId(record.worktreeId);
       if (record.workloadType === 'task') {
@@ -521,7 +578,12 @@ async function readWorkloadRecords(options = {}) {
           assert(UUID.test(record.environmentId) && typeof record.profileId === 'string' && /^[a-z][a-z0-9-]{1,63}$/.test(record.profileId)
             && Number.isInteger(record.profileVersion) && record.profileVersion >= 1 && Array.isArray(record.dependencies), 'Project-service environment dependency identity is invalid');
           assert(new Set(record.dependencies.map((item) => item.name)).size === record.dependencies.length
-            && record.dependencies.every((item) => ['mysql', 'redis'].includes(item.name) && projectDependencyWorkloadId(record.environmentId, item.name) === item.workloadId), 'Project-service dependency workload identities are invalid');
+            && record.dependencies.every((item) => isValidProjectServiceDependency(item, record.environmentId, true)), 'Project-service dependency workload identities are invalid');
+          assert(Boolean(record.projectMounts?.mysqlSocket) === record.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'Project-service shared MySQL dependency and socket mount do not match');
+          if ((record.profileId === 'laravel-php' && record.profileVersion >= 5) || (record.profileId === 'project-dependency-acceptance' && record.profileVersion >= 2)) {
+            assert(record.dependencies.every((item) => isValidNewProjectServiceDependency(item, record.environmentId))
+              && record.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'Shared-service project dependency manifest is invalid');
+          }
         }
         assert(record.projectMounts && UUID.test(record.projectMounts.releaseId), 'Project-service workload is missing its release identity');
         assert(record.releaseId === record.projectMounts.releaseId, 'Project-service release identity does not match its mounts');
@@ -529,7 +591,7 @@ async function readWorkloadRecords(options = {}) {
         const legacyMountLayout = record.projectMounts.runtimeConfig === undefined && record.projectMounts.runtimeEnv === undefined;
         const expectedMounts = legacyMountLayout
           ? { release: 'release', storage: 'storage', cache: 'cache', logs: 'logs' }
-          : { release: 'release', storage: 'storage', cache: 'cache', logs: 'logs', runtimeConfig: 'runtime-config' };
+          : { release: 'release', storage: 'storage', cache: 'cache', logs: 'logs', runtimeConfig: 'runtime-config', ...(record.projectMounts.mysqlSocket ? { mysqlSocket: 'mysql-socket' } : {}) };
         for (const [key, suffix] of Object.entries(expectedMounts)) {
           const target = mountRoot + '/' + suffix;
           assert(record.projectMounts[key] === target, 'Project-service mount path is not canonical');
@@ -537,6 +599,15 @@ async function readWorkloadRecords(options = {}) {
         if (!legacyMountLayout) {
           assert(record.projectMounts.runtimeEnv === mountRoot + '/runtime-config/runtime.env', 'Project-service runtime environment path is not canonical');
         }
+      }
+      if (record.workloadType === 'shared-service') {
+        assert(record.serviceId === SHARED_MYSQL_SERVICE.id && record.id === SHARED_MYSQL_SERVICE.workloadId
+          && record.repositoryId === 'vps-shared-services' && record.network === 'none'
+          && record.restartPolicy === 'no', 'Shared infrastructure workload identity is invalid');
+        assert(record.image === SHARED_MYSQL_SERVICE.image && record.imageDigest === SHARED_MYSQL_SERVICE.image.slice(SHARED_MYSQL_SERVICE.image.lastIndexOf('@') + 1), 'Shared infrastructure image digest is invalid');
+        assert(record.quotaInfo && Number.isInteger(record.quotaInfo.projectId) && record.quotaInfo.diskMiB === SHARED_MYSQL_SERVICE.serviceDataQuotaMiB && typeof record.quotaInfo.mountpoint === 'string'
+          && record.quotaInfo.filesystem === 'ext4' && record.quotaInfo.enforcement === 'ext4-project-quota', 'Shared infrastructure hard disk quota is missing or invalid');
+        assert(['running','stopped'].includes(record.desiredState), 'Shared infrastructure desired state is invalid');
       }
       if (record.workloadType === 'project-dependency') {
         assert(UUID.test(record.environmentId) && ['mysql', 'redis'].includes(record.dependency), 'Project dependency record identity is invalid');
@@ -705,7 +776,7 @@ async function diskStatus() {
 
 async function resourceStatus() {
   const budget = resourceBudget();
-  const [records, reservations, disk] = await Promise.all([readWorkloadRecords(), readReservations(), diskStatus()]);
+  const [records, reservations, disk, sharedDatabaseRecords] = await Promise.all([readWorkloadRecords(), readReservations(), diskStatus(), listSharedProjectDatabaseRecords({ createIfMissing: false })]);
   const usage = calculateResourceUsage(records, reservations);
   const storage = await runPodman(['system', 'df', '--format', 'json'], 15_000, 256 * 1024)
     .then((result) => { try { return JSON.parse(result.stdout); } catch { return { unavailable: true }; } })
@@ -720,6 +791,12 @@ async function resourceStatus() {
   return {
     budget,
     usage,
+    sharedMysqlDatabaseQuotas: {
+      allocatedMiB: sharedDatabaseRecords.filter((record) => record.status !== 'retired').reduce((total, record) => total + record.quotaMiB, 0),
+      capacityMiB: SHARED_MYSQL_SERVICE.projectDatabaseCapacityMiB,
+      availableMiB: Math.max(0, SHARED_MYSQL_SERVICE.projectDatabaseCapacityMiB - sharedDatabaseRecords.filter((record) => record.status !== 'retired').reduce((total, record) => total + record.quotaMiB, 0)),
+      databases: sharedDatabaseRecords.filter((record) => record.status !== 'retired').map((record) => ({ repositoryId: record.repositoryId, status: record.status, quotaMiB: record.quotaMiB, quotaEnforced: record.quotaEnforced, maxConnections: record.maxConnections })),
+    },
     disk: { ...disk, reserveBytes: budget.diskReserveBytes, warningBytes: budget.diskWarningBytes, pressure: disk.freeBytes < budget.diskReserveBytes },
     containerStorage: storage,
     storageBreakdown: { executionLogsBytes, executionRecordsBytes, operationRecordsBytes, workloadMetadataBytes, reservationBytes, auditBytes,
@@ -1329,7 +1406,8 @@ async function resolveRuntimeId(record) {
   }
   let id;
   try {
-    const result = await runPodman(['inspect', '--format', '{{.Id}}', `vps-wl-${record.id}`]);
+    const containerName = record.workloadType === 'shared-service' && record.serviceId === SHARED_MYSQL_SERVICE.id ? 'vps-shared-mysql' : `vps-wl-${record.id}`;
+    const result = await runPodman(['inspect', '--format', '{{.Id}}', containerName]);
     id = result.stdout.trim().toLowerCase();
   } catch (error) {
     if (isContainerNotFound(error)) return null;
@@ -1338,6 +1416,28 @@ async function resolveRuntimeId(record) {
   if (!/^[a-f0-9]{12,64}$/.test(id ?? '')) return null;
   const valid = await verifyRuntimeContainerIdentity(record, id);
   return valid ? id : null;
+}
+
+
+async function resolveSharedMySqlRuntimeId(record) {
+  assert(record?.workloadType === 'shared-service' && record.serviceId === SHARED_MYSQL_SERVICE.id,
+    'Shared MySQL runtime resolution received a different workload');
+  // Prefer the canonical name because an operator may have replaced the
+  // container while the durable record still contains its previous ID.
+  try {
+    const named = (await runPodman(['inspect', '--format', '{{.Id}}', 'vps-shared-mysql'])).stdout.trim().toLowerCase();
+    assert(/^[a-f0-9]{12,64}$/.test(named), 'Shared MySQL named container returned an invalid runtime ID');
+    assert(await verifyRuntimeContainerIdentity(record, named),
+      'Shared MySQL named container does not match the durable service identity');
+    return named;
+  } catch (error) {
+    if (!isContainerNotFound(error)) throw error;
+  }
+  if (record.runtimeId) {
+    const valid = await verifyRuntimeContainerIdentity(record, record.runtimeId);
+    if (valid) return record.runtimeId;
+  }
+  return null;
 }
 
 function commandFingerprint(command) {
@@ -1354,8 +1454,21 @@ export function buildPodmanEnvironment(runtimeEnvironment = process.env) {
     ...(restrictedTaskEgressEnabled() ? { HTTP_PROXY: EGRESS_PROXY_HOST, HTTPS_PROXY: EGRESS_PROXY_HOST, http_proxy: EGRESS_PROXY_HOST, https_proxy: EGRESS_PROXY_HOST, NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'localhost,127.0.0.1,::1' } : {}),
   };
 }
+export function buildPodmanInvocation(args) {
+  assert(Array.isArray(args) && args.every((arg) => typeof arg === 'string'),
+    'Podman arguments must be a string array');
+  // The runtime service is outside the vps-sandbox user manager's delegated
+  // cgroup tree. Run Podman in a transient user scope so systemd places the
+  // client inside the delegated tree; cgroupfs avoids Podman's conflicting
+  // transient per-pod systemd slice units while retaining cgroup v2 limits.
+  return {
+    command: SYSTEMD_RUN,
+    args: ['--user', '--scope', '--quiet', '--', PODMAN, '--cgroup-manager=cgroupfs', ...args],
+  };
+}
 async function runPodman(args, timeout = DEFAULT_TIMEOUT_MS, maxBuffer = MAX_RESPONSE_BYTES) {
-  const { stdout, stderr } = await execFileAsync(PODMAN, ['--cgroup-manager=cgroupfs', ...args], {
+  const invocation = buildPodmanInvocation(args);
+  const { stdout, stderr } = await execFileAsync(invocation.command, invocation.args, {
     encoding: 'utf8', timeout, maxBuffer,
     env: buildPodmanEnvironment(),
   });
@@ -1386,7 +1499,7 @@ export function buildContainerCreateArgs({ id, workloadType, repositoryId, workt
       '--restart=' + safeRestartPolicy(restartPolicy),
     ] : []),
     ...(workloadType === 'project-service' ? buildProjectPodMemberArgs(effectivePodName) : ['--network=' + network]), '--http-proxy=false', '--read-only', '--cap-drop=ALL',
-    ...(workloadType === 'project-service' ? ['--userns=keep-id:uid=10001,gid=10001', '--user', '10001:10001'] : ['--userns=keep-id', '--user', String(process.getuid()) + ':' + String(process.getgid())]),
+    ...(workloadType === 'project-service' ? ['--user', '10001:10001'] : ['--userns=keep-id', '--user', String(process.getuid()) + ':' + String(process.getgid())]),
     '--security-opt=no-new-privileges', '--security-opt=seccomp=/usr/share/containers/seccomp.json', '--pids-limit', String(resources.pids),
     '--memory', `${resources.memoryMiB}m`, `--memory-swap=${resources.memoryMiB * (workloadType === 'project-service' ? 1 : 2)}m`, '--cpus', String(resources.cpuMilli / 1000),
     '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
@@ -1397,6 +1510,7 @@ export function buildContainerCreateArgs({ id, workloadType, repositoryId, workt
       '--mount', 'type=bind,src=' + projectMounts.cache + ',dst=/app/bootstrap/cache,rw,nosuid,nodev',
       '--mount', 'type=bind,src=' + projectMounts.logs + ',dst=/app/storage/logs,rw,nosuid,nodev',
       '--mount', 'type=bind,src=' + projectMounts.runtimeEnv + ',dst=/app/.env,ro,nosuid,nodev',
+      ...(projectMounts.mysqlSocket ? ['--mount', 'type=bind,src=' + projectMounts.mysqlSocket + ',dst=/run/mysql,ro,nosuid,nodev'] : []),
     ] : []),
     ...(executionMount ? ['--mount', `type=bind,src=${executionMount.path},dst=/run/vps-mcp-executions,rw`] : []),
     ...(proxyUrl ? [
@@ -1467,7 +1581,7 @@ async function createWorkload(request) {
     assert(request.workspacePath === undefined && request.workspaceAccess === undefined, 'Project-service mounts are provisioned by the project environment manager');
     assert(request.projectMounts && request.projectMounts.releaseId === request.releaseId, 'Project-service mounts must be staged by the restricted broker');
     const mountRoot = '/var/lib/vps-sandbox-mounts/projects/' + repositoryId + '/' + id;
-    for (const [key, suffix] of Object.entries({ release: 'release', storage: 'storage', cache: 'cache', logs: 'logs', runtimeConfig: 'runtime-config' })) {
+    for (const [key, suffix] of Object.entries({ release: 'release', storage: 'storage', cache: 'cache', logs: 'logs', runtimeConfig: 'runtime-config', ...(request.projectMounts.mysqlSocket ? { mysqlSocket: 'mysql-socket' } : {}) })) {
       assert(request.projectMounts[key] === mountRoot + '/' + suffix, 'Project-service mount path is not canonical');
     }
     assert(request.projectMounts.runtimeEnv === mountRoot + '/runtime-config/runtime.env', 'Project runtime environment mount path is not canonical');
@@ -1567,7 +1681,7 @@ async function verifyProjectServiceMounts(projectMounts, repositoryId, workloadI
   const expectedSources = expectedProjectServiceMountSources(repositoryId, projectMounts.releaseId);
   for (const [key, target] of Object.entries(expected)) {
     const mountedSource = path.resolve((await execFileAsync('/usr/bin/findmnt', ['-n', '-o', 'FSROOT', '--mountpoint', target], { encoding: 'utf8', timeout: 5000, maxBuffer: 8192 })).stdout.trim());
-    assert(expectedSources.filter((sources) => sources[key] === mountedSource).length === 1,
+    assert(hasExactlyOneCanonicalProjectServiceMountSource(expectedSources, key, mountedSource),
       'Project-service mount source does not match exactly one configured canonical repository and release root');
     const stat = await fs.lstat(target);
     assert(stat.isDirectory() && !stat.isSymbolicLink() && await fs.realpath(target) === target, 'Project-service mount target is not a canonical directory');
@@ -1586,15 +1700,40 @@ async function verifyProjectServiceMounts(projectMounts, repositoryId, workloadI
 }
 async function inspectProjectPod(repositoryId) {
   const name = projectPodName(repositoryId);
-  const result = await runPodman(['pod', 'inspect', '--format', '{{json .}}', name]);
+  let stage = 'pod-inspect';
   let raw;
-  try { raw = JSON.parse(result.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod inspection JSON'); }
-  const pod = validateProjectPodInspection(raw, repositoryId);
-  const infraResult = await runPodman(['inspect', '--format', '{{json .}}', pod.infraContainerId]);
   let infra;
-  try { infra = JSON.parse(infraResult.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod infra inspection JSON'); }
-  validateProjectPodInfraInspection(infra, pod);
-  return pod;
+  try {
+    const result = await runPodman(['pod', 'inspect', '--format', '{{json .}}', name]);
+    stage = 'pod-inspection-json';
+    try { raw = JSON.parse(result.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod inspection JSON'); }
+    stage = 'pod-contract';
+    const pod = validateProjectPodInspection(raw, repositoryId);
+    stage = 'infra-inspect';
+    const infraResult = await runPodman(['inspect', '--format', '{{json .}}', pod.infraContainerId]);
+    stage = 'infra-inspection-json';
+    try { infra = JSON.parse(infraResult.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod infra inspection JSON'); }
+    stage = 'infra-contract';
+    validateProjectPodInfraInspection(infra, pod);
+    return pod;
+  } catch (error) {
+    const details = {
+      repositoryId,
+      podName: name,
+      stage,
+      error: error instanceof Error ? error.message.slice(0, 300) : 'Project pod verification failed',
+    };
+    const podSummary = summarizeProjectPodInspection(raw);
+    if (podSummary) {
+      details.podIdentity = podSummary.identity;
+      details.podPolicy = podSummary.policy;
+      details.podInventory = podSummary.inventory;
+    }
+    const infraSummary = summarizeProjectPodInfraInspection(infra);
+    if (infraSummary) details.infraInspection = infraSummary;
+    await appendAudit('project-pod.verification-failed', details).catch(() => {});
+    throw error;
+  }
 }
 
 async function projectPodExists(repositoryId) {
@@ -1619,7 +1758,14 @@ async function ensureProjectPod(repositoryId) {
   }
   try { return { ...(await inspectProjectPod(repositoryId)), created: true }; }
   catch (verifyError) {
-    await runPodman(['pod', 'rm', '--force', name], 30_000).catch(() => {});
+    // Keep the unverified pod for operator diagnosis. No workload is created
+    // until inspectProjectPod has verified the complete isolation contract.
+    await appendAudit('project-pod.verification-retained', {
+      repositoryId,
+      podName: name,
+      retained: true,
+      error: verifyError instanceof Error ? verifyError.message.slice(0, 300) : 'Project pod verification failed',
+    }).catch(() => {});
     throw verifyError;
   }
 }
@@ -1635,6 +1781,7 @@ export function validateProjectServiceContainerMounts(value, projectMounts) {
   const legacy = isLegacyProjectServiceMountLayout(projectMounts);
   assert(legacy || (projectMounts.runtimeConfig !== undefined && projectMounts.runtimeEnv !== undefined), 'Project-service runtime configuration mounts are incomplete');
   if (!legacy) expected.push({ source: projectMounts.runtimeEnv, destination: '/app/.env', readWrite: false });
+  if (projectMounts.mysqlSocket) expected.push({ source: projectMounts.mysqlSocket, destination: '/run/mysql', readWrite: false });
   const allowedBindDestinations = new Set([...expected.map((mount) => mount.destination), '/etc/hosts', '/etc/hostname', '/etc/resolv.conf']);
   const bindMounts = value.Mounts.filter((mount) => mount.Type === 'bind');
   assert(bindMounts.every((mount) => allowedBindDestinations.has(mount.Destination)), 'Project service contains an unexpected host bind mount');
@@ -1688,16 +1835,576 @@ async function verifyProjectServicePod(record, runtimeId) {
   return pod;
 }
 
+async function inspectProjectPodForMigration(repositoryId) {
+  const name = projectPodName(repositoryId);
+  const result = await runPodman(['pod', 'inspect', '--format', '{{json .}}', name]);
+  let raw;
+  try { raw = JSON.parse(result.stdout.trim()); } catch { throw new Error('Podman returned invalid legacy project pod inspection JSON'); }
+  const pod = validateProjectPodMigrationInspection(raw, repositoryId);
+  const infraResult = await runPodman(['inspect', '--format', '{{json .}}', pod.infraContainerId]);
+  let infra;
+  try { infra = JSON.parse(infraResult.stdout.trim()); } catch { throw new Error('Podman returned invalid legacy project pod infra inspection JSON'); }
+  validateProjectPodInfraInspection(infra, pod);
+  return pod;
+}
+
+function projectPodRequiresMigration(pod) {
+  return pod.cgroupParent !== CGROUP_PARENT
+    || pod.sharedNamespaces.length !== 2
+    || !pod.sharedNamespaces.includes('net') || !pod.sharedNamespaces.includes('user');
+}
+
+async function assertProjectPodMembersAccounted(repositoryId, records) {
+  if (!(await projectPodExists(repositoryId))) return;
+  const pod = await inspectProjectPodForMigration(repositoryId);
+  const members = pod.containers.filter((container) => container.id !== pod.infraContainerId);
+  for (const member of members) {
+    const candidates = records.filter((record) => record.repositoryId === repositoryId
+      && ['project-service', 'project-dependency'].includes(record.workloadType)
+      && record.status !== 'removed');
+    let matched = false;
+    for (const record of candidates) {
+      const runtimeId = await resolveRuntimeId(record);
+      if (runtimeId !== member.id) continue;
+      if (record.workloadType === 'project-service') await verifyProjectServicePod(record, runtimeId);
+      else await verifyProjectDependency(record, runtimeId);
+      matched = true;
+      break;
+    }
+    assert(matched,
+      'SANDBOX_CAPACITY_UNKNOWN: project pod contains a workload container without a matching durable record; operator review is required');
+  }
+}
+
+async function removeEmptyLegacyProjectPod(repositoryId) {
+  if (!(await projectPodExists(repositoryId))) return { removed: false, notFound: true };
+  const pod = await inspectProjectPodForMigration(repositoryId);
+  if (!projectPodRequiresMigration(pod)) return { removed: false, current: true };
+  const members = pod.containers.filter((container) => container.id !== pod.infraContainerId);
+  assert(members.length === 0,
+    'Legacy project pod contains workload containers without matching durable records; operator review is required');
+  const removed = await removeProjectPodIfEmpty(repositoryId);
+  await appendAudit('project-pod.legacy-empty-migrated', {
+    repositoryId, podId: pod.id, cgroupParent: pod.cgroupParent,
+    sharedNamespaces: pod.sharedNamespaces, persistentProjectDataPreserved: true,
+  });
+  return removed;
+}
+
+async function removeLegacyProjectServiceForReprovision(record, runtimeId) {
+  assert(record.workloadType === 'project-service' && record.status === 'unknown'
+    && record.repositoryId && record.id && runtimeId,
+  'Legacy project-service migration requires its quarantined durable workload identity');
+  const pod = await inspectProjectPodForMigration(record.repositoryId);
+  assert(projectPodRequiresMigration(pod), 'Project pod does not require legacy migration; refusing automatic container replacement');
+  const members = pod.containers.filter((container) => container.id !== pod.infraContainerId);
+  assert(members.length === 1 && members[0].id === runtimeId,
+    'Legacy project pod contains additional or mismatched workload containers; operator review is required');
+  const memberResult = await runPodman(['inspect', '--format', '{{json .}}', runtimeId]);
+  let member;
+  try { member = JSON.parse(memberResult.stdout.trim()); } catch { throw new Error('Podman returned invalid legacy project-service inspection JSON'); }
+  validateProjectPodMemberInspection(member, pod);
+  assert(member.Id === runtimeId && member.Config?.Image === record.image
+    && String(member.Config?.User ?? '').split(':')[0] === '10001',
+  'Legacy project-service container identity or immutable image does not match its durable record');
+  assert(member.Config?.Labels?.['io.cr8or.vps-mcp.workload'] === record.id
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.repository'] === record.repositoryId
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.type'] === 'project-service'
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.environment'] === record.environmentId
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.profile'] === record.profileId
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.profile-version'] === String(record.profileVersion)
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.image-digest'] === record.image.slice(record.image.lastIndexOf('@') + 1),
+  'Legacy project-service labels do not match its durable environment and release identity');
+  validateProjectServiceContainerSecurity(member, record.restartPolicy);
+  validateProjectServiceContainerMounts(member, record.projectMounts);
+  const state = await inspectContainerState(runtimeId);
+  if (state === 'running') await runPodman(['stop', '--time', '10', runtimeId], 30_000);
+  await runPodman(['rm', '--force', runtimeId], 30_000);
+  const podRemoval = await removeProjectPodIfEmpty(record.repositoryId);
+  assert(podRemoval.removed, 'Legacy project pod was not removed after its verified service container was removed');
+  await releaseProjectServiceMounts(record);
+  await fs.rm(path.dirname(recordPath(record.id)), { recursive: true, force: false });
+  await appendAudit('project-service.legacy-workload-migrated', {
+    workloadId: record.id, repositoryId: record.repositoryId, environmentId: record.environmentId,
+    releaseId: record.releaseId, podId: pod.id, persistentProjectDataPreserved: true,
+  });
+  return { removedRuntimeId: runtimeId, podRemoved: true };
+}
+
 async function removeProjectPodIfEmpty(repositoryId) {
   const name = projectPodName(repositoryId);
   if (!(await projectPodExists(repositoryId))) return { removed: false, notFound: true };
-  const pod = await inspectProjectPod(repositoryId);
-  const members = pod.containers.filter((container) => container.id && container.id !== pod.infraContainerId);
+  const result = await runPodman(['pod', 'inspect', '--format', '{{json .}}', name]);
+  let raw;
+  try { raw = JSON.parse(result.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod removal inspection JSON'); }
+  const pod = validateProjectPodRemovalInspection(raw, repositoryId);
+  const infraResult = await runPodman(['inspect', '--format', '{{json .}}', pod.infraContainerId]);
+  let infra;
+  try { infra = JSON.parse(infraResult.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod infra inspection JSON'); }
+  validateProjectPodInfraInspection(infra, pod);
+  const members = pod.containers.filter((container) => container.id !== pod.infraContainerId);
   assert(members.length === 0, 'Project pod still contains workload containers; refusing to remove its private network namespace');
-  const result = await runPodman(['pod', 'rm', '--force', name], 30_000);
-  return { removed: true, output: result.stdout.trim() };
+  const removed = await runPodman(['pod', 'rm', '--force', name], 30_000);
+  return { removed: true, output: removed.stdout.trim() };
 }
 
+
+async function prepareSharedMysqlServiceSecrets() {
+  const result = await quotaBrokerRequest({ operation: 'prepare-shared-mysql' }, 150_000);
+  assert(result.ok === true && result.serviceId === SHARED_MYSQL_SERVICE.id && result.createdWithoutReturningValues === true
+    && result.quota?.enforcement === 'ext4-project-quota' && result.quota.diskMiB === SHARED_MYSQL_SERVICE.serviceDataQuotaMiB,
+    'SANDBOX_SHARED_MYSQL_SECRET_FAILED: quota broker did not confirm protected shared MySQL preparation');
+  return result;
+}
+async function applySharedMysqlProjectQuota(repositoryId, diskMiB = SHARED_MYSQL_SERVICE.projectDatabaseQuotaMiB) {
+  const result = await quotaBrokerRequest({ operation: 'apply-shared-mysql-project-quota', repositoryId, diskMiB }, 150_000);
+  assert(result.ok === true && result.repositoryId === repositoryId && result.diskMiB === diskMiB
+    && result.enforcement === 'ext4-project-quota',
+  'SANDBOX_SHARED_MYSQL_PROJECT_QUOTA_FAILED: hard project database quota was not enforced');
+  return result;
+}
+
+async function prepareSharedMysqlProjectSecrets(repositoryId, environmentId, redisEnabled) {
+  const result = await quotaBrokerRequest({ operation: 'prepare-shared-mysql-project', repositoryId, environmentId, redisEnabled }, 30_000);
+  const identity = sharedProjectDatabaseIdentity(repositoryId);
+  assert(result.ok === true && result.repositoryId === repositoryId && result.environmentId === environmentId
+    && result.database === identity.database && result.username === identity.username
+    && result.redisEnabled === redisEnabled && result.createdWithoutReturningValues === true,
+  'SANDBOX_SHARED_MYSQL_PROJECT_SECRET_FAILED: quota broker did not confirm project database credentials');
+  return result;
+}
+
+const SHARED_DATABASE_RECORDS_DIR = path.join(DATA_DIR, 'shared-project-databases');
+const SHARED_SERVICE_REPOSITORY_ID = 'vps-shared-services';
+export function sharedProjectDatabaseRecordPath(repositoryId) {
+  safeRepositoryId(repositoryId);
+  const identity = sharedProjectDatabaseIdentity(repositoryId);
+  return path.join(SHARED_DATABASE_RECORDS_DIR, identity.database + '.json');
+}
+async function readProjectRuntimeEnvironment(repositoryId) {
+  safeRepositoryId(repositoryId);
+  const matches = [];
+  for (const root of configuredProjectEnvironmentRoots()) {
+    const file = path.join(root.root, repositoryId, 'secrets', 'application', 'runtime.env');
+    try {
+      const stat = await fs.lstat(file);
+      assert(stat.isFile() && !stat.isSymbolicLink() && stat.uid === 0 && (stat.mode & 0o777) === 0o440,
+        'Project runtime environment has unsafe file type, ownership or permissions');
+      assert(stat.gid === process.getgid(), 'Project runtime environment group does not match the runtime service');
+      assert(await fs.realpath(file) === file, 'Project runtime environment path is not canonical');
+      matches.push(file);
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  assert(matches.length === 1, 'Project runtime environment must exist under exactly one configured root');
+  const raw = await fs.readFile(matches[0], 'utf8');
+  assert(Buffer.byteLength(raw) <= 64 * 1024, 'Project runtime environment exceeds its safe size');
+  const values = {};
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line || line.startsWith('#')) continue;
+    const index = line.indexOf('=');
+    assert(index > 0, 'Project runtime environment contains a malformed entry');
+    const key = line.slice(0, index);
+    assert(/^[A-Z][A-Z0-9_]*$/.test(key) && !Object.hasOwn(values, key), 'Project runtime environment contains an invalid or duplicate key');
+    values[key] = line.slice(index + 1);
+  }
+  return values;
+}
+async function verifySharedMySqlContainer(record, runtimeId = record.runtimeId, options = {}) {
+  assert(record.workloadType === 'shared-service' && record.serviceId === SHARED_MYSQL_SERVICE.id
+    && record.id === SHARED_MYSQL_SERVICE.workloadId && record.repositoryId === SHARED_SERVICE_REPOSITORY_ID,
+  'Shared MySQL operation cannot target another workload');
+  assert(runtimeId, 'Shared MySQL runtime container is missing');
+  const raw = await runPodman(['inspect', '--format', '{{json .}}', runtimeId]);
+  let inspected;
+  try { inspected = JSON.parse(raw.stdout.trim()); } catch { throw new Error('Podman returned invalid shared MySQL inspection JSON'); }
+  const identity = validateSharedMySqlInspection(inspected, {}, options);
+  assert(inspected.Id === runtimeId, 'Shared MySQL runtime ID does not match its durable record');
+  assert(String(inspected.Config?.User ?? '').split(':')[0] === '65532', 'Shared MySQL must run as the approved non-root image user');
+  const state = await inspectContainerState(runtimeId);
+  return { runtime: inspected, identity: { ...identity, state } };
+}
+async function waitForSharedMySqlHealth(runtimeId) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= 30; attempt += 1) {
+    try {
+      await runPodman(['exec', runtimeId, 'mysqladmin', '--defaults-extra-file=/run/secrets/mysql-root.cnf', 'ping', '--silent'], 5000, 8192);
+      return { status: 'healthy', attempts: attempt, checks: ['shared-mysql-unix-socket-authenticated-ping'] };
+    } catch (error) {
+      lastError = error;
+      if (attempt < 30) await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+  throw new Error('Shared MySQL did not become healthy: ' + (lastError instanceof Error ? lastError.message.slice(0, 180) : 'health probe failed'));
+}
+async function ensureSharedMySqlService() {
+  safeImage(SHARED_MYSQL_SERVICE.image);
+  const serviceQuotaResult = await prepareSharedMysqlServiceSecrets();
+  const serviceQuotaInfo = { projectId: serviceQuotaResult.quota.projectId, diskMiB: serviceQuotaResult.quota.diskMiB, mountpoint: serviceQuotaResult.quota.mountpoint, filesystem: serviceQuotaResult.quota.filesystem, enforcement: serviceQuotaResult.quota.enforcement };
+  let record = await readRecord(SHARED_MYSQL_SERVICE.workloadId).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
+  if (record) {
+    assert(record.workloadType === 'shared-service' && record.serviceId === SHARED_MYSQL_SERVICE.id
+      && record.repositoryId === SHARED_SERVICE_REPOSITORY_ID && record.image === SHARED_MYSQL_SERVICE.image
+      && JSON.stringify(record.resources) === JSON.stringify(SHARED_MYSQL_SERVICE.resources),
+    'Shared MySQL durable record is bound to different immutable service attributes');
+    assert(record.status !== 'removed', 'Shared MySQL service record is terminally removed; operator review is required');
+    if (record.quotaInfo) assert(JSON.stringify(record.quotaInfo) === JSON.stringify(serviceQuotaInfo), 'Shared MySQL service quota identity changed; operator review is required');
+    // Resolve by durable identity first, then by the canonical container name.
+    // This repairs a stale runtime ID only when the replacement container still
+    // carries the exact shared-service workload labels.
+    const runtimeId = await resolveRuntimeId(record);
+    if (!runtimeId) {
+      let named = null;
+      try { named = (await runPodman(['inspect', '--format', '{{.Id}}', 'vps-shared-mysql'])).stdout.trim(); }
+      catch (error) { if (!isContainerNotFound(error)) throw error; }
+      assert(!named && ['creating', 'error'].includes(record.status), 'Shared MySQL runtime is missing from a non-retryable state; operator review is required');
+      record = { ...record, runtimeId: null, status: 'creating', updatedAt: new Date().toISOString() };
+      await writeRecord(record);
+    } else {
+      const verified = await verifySharedMySqlContainer(record, runtimeId, { allowLegacyEntrypoint: true });
+      if (!verified.identity.entrypointOptionsValid) {
+        const consumers = (await readWorkloadRecords()).filter((item) =>
+          item.workloadType === 'project-service' && item.status !== 'removed'
+          && item.dependencies?.some((dependency) => dependency.name === 'mysql' && dependency.serviceId === SHARED_MYSQL_SERVICE.id));
+        let activeProjectConsumers = 0;
+        for (const consumer of consumers) {
+          if (consumer.status === 'running' || consumer.desiredState === 'running') {
+            activeProjectConsumers += 1;
+            continue;
+          }
+          const consumerRuntimeId = consumer.runtimeId ?? await resolveRuntimeId(consumer);
+          if (consumerRuntimeId && await inspectContainerState(consumerRuntimeId) === 'running') activeProjectConsumers += 1;
+        }
+        const recoveryAction = sharedMySqlEntrypointRecoveryAction({
+          entrypointOptionsValid: verified.identity.entrypointOptionsValid,
+          activeProjectConsumers,
+        });
+        assert(recoveryAction === 'replace',
+          'Legacy shared MySQL entrypoint configuration cannot be replaced while project consumers are active; operator review is required');
+        // Persist the recovery intent first. If stop/remove or audit logging is
+        // interrupted, the next ensure call can rediscover the named container.
+        record = { ...record, runtimeId: null, status: 'creating', updatedAt: new Date().toISOString() };
+        await writeRecord(record);
+        if (verified.identity.state === 'running') await runPodman(['stop', '--time', '60', runtimeId], 75_000);
+        // No -v is used: the bind-mounted database directory is deliberately preserved.
+        await runPodman(['rm', '--force', runtimeId], 60_000);
+        await appendAudit('shared-mysql.legacy-container-replaced', {
+          serviceId: SHARED_MYSQL_SERVICE.id,
+          workloadId: SHARED_MYSQL_SERVICE.workloadId,
+          previousRuntimeId: runtimeId,
+          activeProjectConsumers,
+          dataDirectoryPreserved: true,
+        });
+      } else {
+        record = { ...record, runtimeId, status: verified.identity.state === 'running' ? 'running' : 'stopped', updatedAt: new Date().toISOString() };
+        await writeRecord(record);
+      }
+    }
+  }
+  if (!record) {
+    const resources = { ...SHARED_MYSQL_SERVICE.resources };
+    const currentRecords = await readWorkloadRecords();
+    await assertManagedContainerAccounting(currentRecords);
+    const reservations = await readReservations();
+    const disk = await diskStatus();
+    const admission = evaluateResourceRequest({
+      records: currentRecords, reservations,
+      requested: { workloadType: 'shared-service', repositoryId: SHARED_SERVICE_REPOSITORY_ID, resources },
+      budget: resourceBudget(), freeDiskBytes: disk.freeBytes,
+    });
+    assert(admission.allowed, admission.reasons.join('; '));
+    record = {
+      id: SHARED_MYSQL_SERVICE.workloadId, workloadType: 'shared-service', serviceId: SHARED_MYSQL_SERVICE.id,
+      repositoryId: SHARED_SERVICE_REPOSITORY_ID, image: SHARED_MYSQL_SERVICE.image,
+      imageDigest: SHARED_MYSQL_SERVICE.image.slice(SHARED_MYSQL_SERVICE.image.lastIndexOf('@') + 1),
+      restartPolicy: 'no', runtimeId: null, network: 'none', networkPolicy: 'shared-service-no-network',
+      resources, quotaInfo: serviceQuotaInfo, desiredState: 'running', status: 'creating', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    };
+    await writeRecord(record);
+  }
+  if (!record.quotaInfo) { record = { ...record, quotaInfo: serviceQuotaInfo, updatedAt: new Date().toISOString() }; await writeRecord(record); }
+  if (!record.runtimeId) {
+    await runPodman(['pull', '--quiet', SHARED_MYSQL_SERVICE.image], 180_000);
+    const created = await runPodman(buildSharedMySqlCreateArgs({}), 120_000);
+    const runtimeId = created.stdout.trim().split(/\s+/)[0];
+    assert(/^[a-f0-9]{12,64}$/i.test(runtimeId ?? ''), 'Podman returned an invalid shared MySQL container ID');
+    record = { ...record, runtimeId, status: 'created', updatedAt: new Date().toISOString() };
+    await writeRecord(record);
+  }
+  const verified = await verifySharedMySqlContainer(record, record.runtimeId);
+  if (verified.identity.state !== 'running') {
+    await writeRecord({ ...record, status: 'starting', desiredState: 'running', updatedAt: new Date().toISOString() });
+    await runPodman(['start', record.runtimeId], 60_000);
+  }
+  const health = await waitForSharedMySqlHealth(record.runtimeId);
+  const limits = await verifyProjectServiceCgroupV2Limits(record.runtimeId, record.resources);
+  const running = { ...record, status: 'running', desiredState: 'running', health, effectiveLimits: limits, updatedAt: new Date().toISOString() };
+  await writeRecord(running);
+  await appendAudit('shared-mysql.healthy', { serviceId: SHARED_MYSQL_SERVICE.id, workloadId: running.id, imageDigest: running.imageDigest, resources: running.resources, checks: health.checks });
+  return { workload: running, health };
+}
+async function inspectSharedMySqlService() {
+  const record = await readRecord(SHARED_MYSQL_SERVICE.workloadId);
+  const verified = await verifySharedMySqlContainer(record, record.runtimeId ?? await resolveRuntimeId(record));
+  const health = verified.identity.state === 'running' ? await waitForSharedMySqlHealth(record.runtimeId) : { status: 'unknown', checks: ['shared-mysql-not-running'] };
+  return { workload: record, runtime: { id: verified.identity.runtimeId, state: verified.identity.state }, health };
+}
+async function stopSharedMySqlService() {
+  const record = await readRecord(SHARED_MYSQL_SERVICE.workloadId);
+  assert(record.workloadType === 'shared-service' && record.serviceId === SHARED_MYSQL_SERVICE.id, 'Shared MySQL service identity is invalid');
+  const projectRecords = (await readWorkloadRecords()).filter((item) => item.workloadType === 'project-service' && item.status !== 'removed'
+    && item.dependencies?.some((dependency) => dependency.name === 'mysql' && dependency.serviceId === SHARED_MYSQL_SERVICE.id));
+  const runningProjects = [];
+  for (const project of projectRecords) {
+    const runtimeId = project.runtimeId ?? await resolveRuntimeId(project);
+    const actualState = runtimeId ? await inspectContainerState(runtimeId) : 'missing';
+    if (project.status === 'running' || project.desiredState === 'running' || actualState !== 'stopped' && actualState !== 'missing') runningProjects.push(project.repositoryId);
+  }
+  assert(runningProjects.length === 0, `Shared MySQL cannot be stopped while project applications are running, indeterminate or desire a running state: ${runningProjects.join(', ') || 'unknown'}`);
+  const databaseRecords = await listSharedProjectDatabaseRecords();
+  assert(databaseRecords.every((database) => database.status !== 'provisioning'), 'Shared MySQL cannot be stopped while a project database is provisioning; operator review is required');
+  const runtimeId = record.runtimeId ?? await resolveRuntimeId(record);
+  assert(runtimeId, 'Shared MySQL runtime container is missing; refusing to mark the service stopped');
+  await verifySharedMySqlContainer(record, runtimeId);
+  if (await inspectContainerState(runtimeId) === 'running') await runPodman(['stop', '--time', '10', runtimeId], 30_000);
+  const stopped = { ...record, runtimeId: runtimeId ?? null, status: 'stopped', desiredState: 'stopped', updatedAt: new Date().toISOString() };
+  await writeRecord(stopped);
+  await appendAudit('shared-mysql.stopped', { serviceId: SHARED_MYSQL_SERVICE.id, workloadId: stopped.id });
+  return { workload: stopped, stopped: true };
+}
+async function recoverSharedMySqlService() {
+  const record = await readRecord(SHARED_MYSQL_SERVICE.workloadId).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
+  if (!record) return { scanned: 0, recovered: 0, status: 'not-provisioned' };
+  assert(record.workloadType === 'shared-service' && record.serviceId === SHARED_MYSQL_SERVICE.id, 'Shared MySQL service identity is invalid');
+  if (record.desiredState === 'stopped') {
+    const projectRecords = (await readWorkloadRecords()).filter((item) => item.workloadType === 'project-service' && item.status !== 'removed'
+      && item.dependencies?.some((dependency) => dependency.name === 'mysql' && dependency.serviceId === SHARED_MYSQL_SERVICE.id));
+    const activeProjects = [];
+    for (const project of projectRecords) {
+      const projectRuntimeId = project.runtimeId ?? await resolveRuntimeId(project);
+      const projectRuntimeState = projectRuntimeId ? await inspectContainerState(projectRuntimeId) : 'missing';
+      if (project.status === 'running' || project.desiredState === 'running' || projectRuntimeState !== 'stopped' && projectRuntimeState !== 'missing') activeProjects.push(project.repositoryId);
+    }
+    assert(activeProjects.length === 0, `Shared MySQL is marked stopped while project applications are running, indeterminate or desire a running state: ${activeProjects.join(', ')}`);
+    const databaseRecords = await listSharedProjectDatabaseRecords();
+    assert(databaseRecords.every((database) => database.status !== 'provisioning'), 'Shared MySQL is marked stopped while a project database is provisioning; operator review is required');
+    const runtimeId = await resolveSharedMySqlRuntimeId(record);
+    if (runtimeId && await inspectContainerState(runtimeId) === 'running') await runPodman(['stop', '--time', '10', runtimeId], 30_000);
+    await writeRecord({ ...record, status: 'stopped', runtimeId: runtimeId ?? null, updatedAt: new Date().toISOString() });
+    return { scanned: 1, recovered: 1, status: 'stopped' };
+  }
+  assert(record.desiredState === 'running', 'Shared MySQL desired state is invalid; operator review is required');
+  const runtimeId = record.runtimeId ?? await resolveRuntimeId(record);
+  const runtimeState = runtimeId ? await inspectContainerState(runtimeId) : 'missing';
+  const action = sharedMySqlBootRecoveryAction(record, runtimeState);
+  if (action === 'operator-review') throw new Error('Shared MySQL runtime is missing or indeterminate; operator review is required before recreation');
+  if (action === 'skip') return { scanned: 1, recovered: 0, status: record.status };
+  const result = await ensureSharedMySqlService();
+  const databases = [];
+  for (const database of await listSharedProjectDatabaseRecords()) {
+    if (!['ready','revoked'].includes(database.status)) continue;
+    try { databases.push({ repositoryId: database.repositoryId, status: 'verified', integrity: await verifySharedMySqlProjectDatabase(database.repositoryId, database.environmentId, result.workload.runtimeId, database) }); }
+    catch (error) { databases.push({ repositoryId: database.repositoryId, status: 'needs-restore-or-review', error: error instanceof Error ? error.message.slice(0, 240) : 'integrity verification failed' }); }
+  }
+  return { scanned: 1, recovered: 1, operatorReview: databases.filter((item) => item.status === 'needs-restore-or-review').length, action, status: result.workload.status, health: result.health, databases };
+}
+
+async function ensureSharedProjectDatabaseRegistryDirectory() {
+  await fs.mkdir(SHARED_DATABASE_RECORDS_DIR, { recursive: true, mode: 0o700 });
+  const stat = await fs.lstat(SHARED_DATABASE_RECORDS_DIR);
+  assert(stat.isDirectory() && !stat.isSymbolicLink() && stat.uid === process.getuid()
+    && stat.gid === process.getgid() && (stat.mode & 0o777) === 0o700
+    && await fs.realpath(SHARED_DATABASE_RECORDS_DIR) === SHARED_DATABASE_RECORDS_DIR,
+  'Shared project database registry directory has unsafe ownership, permissions or path identity');
+}
+function assertSharedProjectDatabaseRecord(record, repositoryId, environmentId = undefined) {
+  const identity = sharedProjectDatabaseIdentity(repositoryId);
+  const keys = ['schemaVersion','serviceId','repositoryId','environmentId','database','username','status','quotaEnforced','quotaInfo','quotaMiB','maxConnections','createdAt','updatedAt'];
+  assert(record && typeof record === 'object' && !Array.isArray(record)
+    && Object.keys(record).every((key) => keys.includes(key)) && keys.every((key) => Object.hasOwn(record, key)),
+  'Shared project database record contains unsupported or missing properties');
+  assert(record.schemaVersion === 1 && record.serviceId === SHARED_MYSQL_SERVICE.id
+    && record.repositoryId === repositoryId && safeRepositoryId(record.repositoryId) === record.repositoryId
+    && UUID.test(record.environmentId) && (environmentId === undefined || record.environmentId === environmentId || record.status === 'retired')
+    && record.database === identity.database && record.username === identity.username
+    && record.quotaMiB === SHARED_MYSQL_SERVICE.projectDatabaseQuotaMiB
+    && record.maxConnections === SHARED_MYSQL_SERVICE.projectMaxConnections
+    && ['provisioning','ready','revoked','retired'].includes(record.status)
+    && typeof record.quotaEnforced === 'boolean'
+    && (record.status !== 'ready' || record.quotaEnforced === true)
+    && (record.status !== 'provisioning' || record.quotaEnforced === false)
+    && (record.quotaEnforced ? (record.quotaInfo && Number.isInteger(record.quotaInfo.projectId) && record.quotaInfo.diskMiB === SHARED_MYSQL_SERVICE.projectDatabaseQuotaMiB
+      && typeof record.quotaInfo.mountpoint === 'string' && record.quotaInfo.filesystem === 'ext4'
+      && record.quotaInfo.enforcement === 'ext4-project-quota') : record.quotaInfo === null)
+    && typeof record.createdAt === 'string' && Number.isFinite(Date.parse(record.createdAt))
+    && typeof record.updatedAt === 'string' && Number.isFinite(Date.parse(record.updatedAt)),
+  'Shared project database record identity or quota contract is invalid');
+  return record;
+}
+
+async function readSharedProjectDatabaseRecord(repositoryId, environmentId) {
+  await ensureSharedProjectDatabaseRegistryDirectory();
+  const identity = sharedProjectDatabaseIdentity(repositoryId);
+  const file = sharedProjectDatabaseRecordPath(repositoryId);
+  const stat = await fs.lstat(file);
+  assert(stat.isFile() && !stat.isSymbolicLink() && stat.uid === process.getuid() && stat.gid === process.getgid() && (stat.mode & 0o777) === 0o600, 'Shared project database record has unsafe ownership or permissions');
+  const record = JSON.parse(await fs.readFile(file, 'utf8'));
+  assertSharedProjectDatabaseRecord(record, repositoryId, environmentId);
+  return record;
+}
+async function writeSharedProjectDatabaseRecord(record) {
+  assertSharedProjectDatabaseRecord(record, record.repositoryId, record.environmentId);
+  await ensureSharedProjectDatabaseRegistryDirectory();
+  const file = sharedProjectDatabaseRecordPath(record.repositoryId);
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  await fs.writeFile(temporary, JSON.stringify(record, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  await fs.rename(temporary, file);
+}
+async function verifySharedMySqlProjectDatabase(repositoryId, environmentId, runtimeId, record) {
+  const identity = sharedProjectDatabaseIdentity(repositoryId);
+  assert(record.repositoryId === repositoryId && (record.environmentId === environmentId || record.status === 'retired') && record.database === identity.database && record.username === identity.username, 'Shared MySQL project database identity does not match its repository');
+  if (record.status === 'provisioning') return { databaseExists: 'unknown', userExists: 'unknown', status: 'provisioning' };
+  if (record.status === 'retired') return { databaseExists: false, userExists: false, status: 'retired' };
+  const query = async (sql) => (await runPodman(['exec', runtimeId, 'mysql', '--defaults-extra-file=/run/secrets/mysql-root.cnf', '--batch', '--skip-column-names', '-e', sql], 15_000, 16_384)).stdout.trim();
+  const databaseCount = await query(`SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='${identity.database}'`);
+  assert(databaseCount === '1', `Shared MySQL database '${identity.database}' is missing; restore it from its encrypted project backup before starting this application`);
+  const userCount = await query(`SELECT COUNT(*) FROM mysql.user WHERE User='${identity.username}' AND Host='localhost'`);
+  if (record.status === 'revoked') {
+    assert(userCount === '0', 'Revoked shared MySQL project identity still exists in the server grant table');
+    return { databaseExists: true, userExists: false, status: 'revoked', quotaMiB: record.quotaMiB };
+  }
+  assert(record.status === 'ready' && userCount === '1' && record.quotaEnforced === true && record.quotaInfo?.enforcement === 'ext4-project-quota', 'Shared MySQL project user or hard database quota is missing or has an invalid lifecycle state');
+  const maxConnections = await query(`SELECT max_user_connections FROM mysql.user WHERE User='${identity.username}' AND Host='localhost'`);
+  assert(maxConnections === String(SHARED_MYSQL_SERVICE.projectMaxConnections), 'Shared MySQL project connection limit does not match its approved policy');
+  const grants = await query(`SHOW GRANTS FOR '${identity.username}'@'localhost'`);
+  const grantLines = grants.split(/\r?\n/).filter(Boolean);
+  assert(grantLines.length === 2 && grantLines.some((line) => line.includes('GRANT USAGE ON *.*'))
+    && grantLines.some((line) => line.includes(`GRANT ALL PRIVILEGES ON \`${identity.database}\`.*`))
+    && !grantLines.some((line) => line.includes('WITH GRANT OPTION')),
+  'Shared MySQL project grants exceed the single-database least-privilege contract');
+  return { databaseExists: true, userExists: true, maxConnections: Number(maxConnections), grantsVerified: true, quotaMiB: record.quotaMiB, status: 'ready' };
+}
+
+async function sharedProjectDatabaseExists(repositoryId, runtimeId, databaseName = sharedProjectDatabaseIdentity(repositoryId).database) {
+  const identity = sharedProjectDatabaseIdentity(repositoryId);
+  assert(databaseName === identity.database, 'Shared MySQL database name does not match its repository identity');
+  const result = await runPodman(['exec', runtimeId, 'mysql', '--defaults-extra-file=/run/secrets/mysql-root.cnf', '--batch', '--skip-column-names', '-e', `SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='${databaseName}'`], 15_000, 4096);
+  return result.stdout.trim() === '1';
+}
+
+async function restoreSharedProjectDatabaseAccess(repositoryId, environmentId, runtimeId, record) {
+  const env = await readProjectRuntimeEnvironment(repositoryId);
+  const identity = sharedProjectDatabaseIdentity(repositoryId);
+  assert(env.DB_DATABASE === identity.database && env.DB_USERNAME === identity.username
+    && /^[A-Za-z0-9_-]{32,128}$/.test(env.DB_PASSWORD ?? ''), 'Project runtime configuration does not match the shared MySQL restore identity');
+  const sql = sharedProjectDatabaseProvisionSql(repositoryId, env.DB_PASSWORD, SHARED_MYSQL_SERVICE.projectMaxConnections);
+  await runPodmanWithInput(['exec', '-i', runtimeId, 'mysql', '--defaults-extra-file=/run/secrets/mysql-root.cnf'], sql, 60_000, 16_384);
+  const quotaInfo = await applySharedMysqlProjectQuota(repositoryId, SHARED_MYSQL_SERVICE.projectDatabaseQuotaMiB);
+  const ready = { ...record, status: 'ready', quotaEnforced: true,
+    quotaInfo: { projectId: quotaInfo.projectId, diskMiB: quotaInfo.diskMiB, mountpoint: quotaInfo.mountpoint, filesystem: quotaInfo.filesystem, enforcement: quotaInfo.enforcement },
+    updatedAt: new Date().toISOString() };
+  await writeSharedProjectDatabaseRecord(ready);
+  return verifySharedMySqlProjectDatabase(repositoryId, environmentId, runtimeId, ready);
+}
+
+async function inspectSharedMySqlProject(request) {
+  const repositoryId = safeRepositoryId(request.repositoryId);
+  const environmentId = safeId(request.environmentId);
+  const record = await readSharedProjectDatabaseRecord(repositoryId, environmentId);
+  const serviceRecord = await readRecord(SHARED_MYSQL_SERVICE.workloadId).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
+  const runtimeId = serviceRecord?.runtimeId ?? (serviceRecord ? await resolveRuntimeId(serviceRecord) : null);
+  const integrity = runtimeId && await inspectContainerState(runtimeId) === 'running' ? await verifySharedMySqlProjectDatabase(repositoryId, environmentId, runtimeId, record) : { status: 'service-not-running', databaseExists: 'unknown', userExists: 'unknown' };
+  return { database: { repositoryId, environmentId, database: record.database, username: record.username, status: record.status, quotaMiB: record.quotaMiB, maxConnections: record.maxConnections, quotaEnforced: record.quotaEnforced, quotaInfo: record.quotaInfo, createdAt: record.createdAt, updatedAt: record.updatedAt }, integrity };
+}
+async function prepareSharedMySqlProject(request) {
+  const repositoryId = safeRepositoryId(request.repositoryId);
+  const environmentId = safeId(request.environmentId);
+  const secrets = await prepareSharedMysqlProjectSecrets(repositoryId, environmentId, request.redisEnabled);
+  const database = await provisionSharedMySqlProject({ repositoryId, environmentId });
+  return { ...database, secrets: { createdWithoutReturningValues: secrets.createdWithoutReturningValues, redisEnabled: secrets.redisEnabled } };
+}
+
+async function listSharedProjectDatabaseRecords({ createIfMissing = true } = {}) {
+  if (createIfMissing) await ensureSharedProjectDatabaseRegistryDirectory();
+  else {
+    const directory = await fs.lstat(SHARED_DATABASE_RECORDS_DIR).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
+    if (!directory) return [];
+    assert(directory.isDirectory() && !directory.isSymbolicLink() && await fs.realpath(SHARED_DATABASE_RECORDS_DIR) === SHARED_DATABASE_RECORDS_DIR
+      && directory.uid === process.getuid() && (directory.mode & 0o777) === 0o700, 'Shared project database registry directory is unsafe');
+  }
+  const entries = await fs.readdir(SHARED_DATABASE_RECORDS_DIR, { withFileTypes: true });
+  const records = [];
+  for (const entry of entries) {
+    assert(entry.isFile() && !entry.isSymbolicLink() && entry.name.endsWith('.json'), 'Shared project database registry contains an unexpected filesystem entry');
+    const file = path.join(SHARED_DATABASE_RECORDS_DIR, entry.name);
+    const stat = await fs.lstat(file);
+    assert(stat.isFile() && !stat.isSymbolicLink() && stat.uid === process.getuid() && stat.gid === process.getgid() && (stat.mode & 0o777) === 0o600, 'Shared project database registry contains an unsafe record');
+    const record = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert(entry.name === path.basename(sharedProjectDatabaseRecordPath(record.repositoryId)), 'Shared project database registry filename does not match its repository database identity');
+    assertSharedProjectDatabaseRecord(record, record.repositoryId);
+    records.push(record);
+  }
+  return records;
+}
+
+async function provisionSharedMySqlProject(request) {
+  const repositoryId = safeRepositoryId(request.repositoryId);
+  const environmentId = safeId(request.environmentId);
+  const service = await ensureSharedMySqlService();
+  const identity = sharedProjectDatabaseIdentity(repositoryId);
+  const env = await readProjectRuntimeEnvironment(repositoryId);
+  assert(env.DB_CONNECTION === 'mysql' && env.DB_SOCKET === SHARED_MYSQL_SERVICE.appSocketPath
+    && env.DB_DATABASE === identity.database && env.DB_USERNAME === identity.username
+    && /^[A-Za-z0-9_-]{32,128}$/.test(env.DB_PASSWORD ?? ''),
+  'Project runtime configuration does not match its registered shared MySQL database identity');
+  let existing = await readSharedProjectDatabaseRecord(repositoryId, environmentId).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
+  if (existing?.status === 'retired' && existing.environmentId === environmentId) throw new Error('Project database was retired for this environment; register a new environment identity before recreation');
+  if (existing?.status === 'retired') existing = null;
+  if (existing?.status === 'ready') await verifySharedMySqlProjectDatabase(repositoryId, environmentId, service.workload.runtimeId, existing);
+  if (!existing) {
+    assert(!(await sharedProjectDatabaseExists(repositoryId, service.workload.runtimeId, identity.database)), 'A shared MySQL database exists without a durable project database record; operator review is required');
+    const allocated = (await listSharedProjectDatabaseRecords()).filter((item) => item.status !== 'retired').reduce((total, item) => total + item.quotaMiB, 0);
+    assert(allocated + SHARED_MYSQL_SERVICE.projectDatabaseQuotaMiB <= SHARED_MYSQL_SERVICE.projectDatabaseCapacityMiB,
+      'Shared MySQL database quota capacity is exhausted; refusing to overcommit the shared service data volume');
+  }
+  const record = {
+    schemaVersion: 1, serviceId: SHARED_MYSQL_SERVICE.id, repositoryId, environmentId,
+    database: identity.database, username: identity.username, status: 'provisioning', quotaEnforced: false, quotaInfo: null,
+    quotaMiB: SHARED_MYSQL_SERVICE.projectDatabaseQuotaMiB, maxConnections: SHARED_MYSQL_SERVICE.projectMaxConnections,
+    createdAt: existing?.createdAt ?? new Date().toISOString(), updatedAt: new Date().toISOString(),
+  };
+  await writeSharedProjectDatabaseRecord(record);
+  try {
+    const sql = sharedProjectDatabaseProvisionSql(repositoryId, env.DB_PASSWORD, SHARED_MYSQL_SERVICE.projectMaxConnections);
+    await runPodmanWithInput(['exec', '-i', service.workload.runtimeId, 'mysql', '--defaults-extra-file=/run/secrets/mysql-root.cnf'], sql, 60_000, 16_384);
+    const quotaInfo = await applySharedMysqlProjectQuota(repositoryId, SHARED_MYSQL_SERVICE.projectDatabaseQuotaMiB);
+    record.quotaEnforced = true;
+    record.quotaInfo = { projectId: quotaInfo.projectId, diskMiB: quotaInfo.diskMiB, mountpoint: quotaInfo.mountpoint, filesystem: quotaInfo.filesystem, enforcement: quotaInfo.enforcement };
+  } catch (error) {
+    await runPodmanWithInput(['exec', '-i', service.workload.runtimeId, 'mysql', '--defaults-extra-file=/run/secrets/mysql-root.cnf'], sharedProjectDatabaseRevokeSql(repositoryId), 30_000, 4096).catch(() => {});
+    await writeSharedProjectDatabaseRecord({ ...record, status: 'revoked', quotaEnforced: false, quotaInfo: null, updatedAt: new Date().toISOString() }).catch(() => {});
+    throw error;
+  }
+  const ready = { ...record, status: 'ready', updatedAt: new Date().toISOString() };
+  await writeSharedProjectDatabaseRecord(ready);
+  const integrity = await verifySharedMySqlProjectDatabase(repositoryId, environmentId, service.workload.runtimeId, ready);
+  await appendAudit('shared-mysql.project.provisioned', { repositoryId, environmentId, database: identity.database, serviceId: SHARED_MYSQL_SERVICE.id });
+  return { database: { repositoryId, environmentId, database: identity.database, username: identity.username, status: 'ready', quotaMiB: ready.quotaMiB, maxConnections: ready.maxConnections, integrity }, service: { id: service.workload.id, status: service.workload.status } };
+}
+async function revokeSharedMySqlProject(request, retire = false) {
+  const repositoryId = safeRepositoryId(request.repositoryId);
+  const environmentId = safeId(request.environmentId);
+  const record = await readSharedProjectDatabaseRecord(repositoryId, environmentId).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
+  if (!record) return { database: { repositoryId, environmentId, status: 'not-provisioned' }, notFound: true };
+  if (record.status === 'retired') return { database: { repositoryId, environmentId, database: record.database, status: 'retired' }, alreadyRetired: true };
+  if (retire) assert(request.confirm === true && record.status === 'revoked', 'Database retirement requires prior access revocation and explicit confirmation');
+  const service = await ensureSharedMySqlService();
+  const sql = retire ? sharedProjectDatabaseRetireSql(repositoryId) : sharedProjectDatabaseRevokeSql(repositoryId);
+  await runPodmanWithInput(['exec', '-i', service.workload.runtimeId, 'mysql', '--defaults-extra-file=/run/secrets/mysql-root.cnf'], sql, 60_000, 16_384);
+  const updated = { ...record, status: retire ? 'retired' : 'revoked', updatedAt: new Date().toISOString() };
+  await writeSharedProjectDatabaseRecord(updated);
+  await appendAudit(retire ? 'shared-mysql.project.retired' : 'shared-mysql.project.revoked', { repositoryId, environmentId, database: record.database });
+  return { database: { repositoryId, environmentId, database: record.database, status: updated.status } };
+}
 
 async function prepareProjectDependencySecrets(request) {
   const result = await quotaBrokerRequest({
@@ -1756,10 +2463,9 @@ async function verifyProjectDependency(record, runtimeId = record.runtimeId) {
   const raw = await runPodman(['inspect', '--format', '{{json .}}', runtimeId]);
   let inspected;
   try { inspected = JSON.parse(raw.stdout.trim()); } catch { throw new Error('Podman returned invalid project dependency inspection JSON'); }
-  const identity = validateProjectDependencyInspection(inspected, {
-    runtimeId, workloadId: record.id, repositoryId: record.repositoryId,
-    dependency: record.dependency, podId: pod.id, infraContainerId: pod.infraContainerId,
-  });
+  const identity = validateProjectDependencyInspection(
+    inspected, projectDependencyInspectionExpectation(record, runtimeId, pod),
+  );
   validateProjectPodMemberInspection(inspected, pod);
   assert(inspected.ImageName === record.image || inspected.Config?.Image === record.image,
     'Project dependency image identity does not match its immutable profile digest');
@@ -1795,6 +2501,7 @@ async function createProjectDependencyWorkload(request) {
   const repositoryId = safeRepositoryId(request.repositoryId);
   const environmentId = safeId(request.environmentId);
   const dependency = request.dependency;
+  assertProjectDependencyContainerCreationAllowed(dependency);
   const image = safeImage(request.image);
   const resources = safeResources(request.resources);
   const reservationResources = safeResources(request.reservationResources);
@@ -1807,17 +2514,6 @@ async function createProjectDependencyWorkload(request) {
   const reservation = (await readReservations()).find((item) => item.repositoryId === repositoryId && item.status !== 'released');
   assert(resourceReservationMatches(reservation, reservationResources), 'SANDBOX_PROJECT_RESERVATION_MISMATCH: dependency aggregate reservation is missing or changed');
   for (const key of ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB']) assert(resources[key] <= reservationResources[key], `SANDBOX_PROJECT_RESERVATION_EXCEEDED: dependency ${key} exceeds its aggregate reservation`);
-  const currentRecords = await readWorkloadRecords();
-  await assertManagedContainerAccounting(currentRecords);
-  await assertProjectContainersAccounted(repositoryId, currentRecords);
-  const reservations = await readReservations();
-  const disk = await diskStatus();
-  const admission = evaluateResourceRequest({
-    records: currentRecords, reservations,
-    requested: { workloadType: 'project-dependency', repositoryId, resources },
-    budget: resourceBudget(), freeDiskBytes: disk.freeBytes,
-  });
-  assert(admission.allowed, admission.reasons.join('; '));
   const existing = await readRecord(id).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
   if (existing) {
     assert(existing.workloadType === 'project-dependency' && existing.repositoryId === repositoryId
@@ -1843,6 +2539,19 @@ async function createProjectDependencyWorkload(request) {
     });
     assert(!named, 'Dependency container exists without a verifiable runtime identity; operator review is required');
   }
+  const currentRecords = await readWorkloadRecords();
+  await assertManagedContainerAccounting(currentRecords);
+  await assertProjectContainersAccounted(repositoryId, currentRecords);
+  const reservations = await readReservations();
+  const disk = await diskStatus();
+  const admission = evaluateResourceRequest({
+    // A retry that must recreate a missing container replaces the same durable
+    // dependency record. Do not count that record and the requested replacement twice.
+    records: currentRecords.filter((record) => record.id !== id), reservations,
+    requested: { workloadType: 'project-dependency', repositoryId, resources },
+    budget: resourceBudget(), freeDiskBytes: disk.freeBytes,
+  });
+  assert(admission.allowed, admission.reasons.join('; '));
   const projectPod = await ensureProjectPod(repositoryId);
   const mounts = await stageProjectDependencyMounts(repositoryId, id, dependency);
   const record = {
@@ -1900,6 +2609,7 @@ async function waitForProjectDependency(record, runtimeId) {
 async function startProjectDependencyWorkload(workloadId) {
   const record = await readRecord(workloadId);
   assert(record.workloadType === 'project-dependency' && record.status !== 'removed', 'Project dependency start cannot target another workload type');
+  assert(record.dependency !== 'mysql', 'Legacy per-project MySQL dependency workloads cannot be started; migrate to the shared MySQL service');
   const reservation = (await readReservations()).find((item) => item.repositoryId === record.repositoryId && item.status !== 'released');
   assert(resourceReservationMatches(reservation, record.reservationResources), 'Project dependency aggregate reservation is missing or changed');
   const runtimeId = record.runtimeId ?? await resolveRuntimeId(record);
@@ -1941,8 +2651,10 @@ async function stopProjectDependencyWorkload(workloadId) {
   const record = await readRecord(workloadId);
   assert(record.workloadType === 'project-dependency', 'Project dependency stop cannot target another workload type');
   const runtimeId = record.runtimeId ?? await resolveRuntimeId(record);
-  if (runtimeId && await inspectContainerState(runtimeId) === 'running') await runPodman(['stop', '--time', '10', runtimeId], 30_000);
-  const stopped = { ...record, runtimeId: runtimeId ?? null, status: 'stopped', desiredState: 'stopped', updatedAt: new Date().toISOString() };
+  assert(runtimeId, 'Shared MySQL runtime container is missing; refusing to mark the service stopped');
+  await verifySharedMySqlContainer(record, runtimeId);
+  if (await inspectContainerState(runtimeId) === 'running') await runPodman(['stop', '--time', '10', runtimeId], 30_000);
+  const stopped = { ...record, runtimeId, status: 'stopped', desiredState: 'stopped', updatedAt: new Date().toISOString() };
   await writeRecord(stopped);
   await appendAudit('project-dependency.stopped', { workloadId, repositoryId: record.repositoryId, dependency: record.dependency });
   return { workload: stopped, stopped: true };
@@ -1975,6 +2687,7 @@ async function removeProjectDependencyWorkload(request) {
 export function projectDependencyBootRecoveryAction(record, runtimeState, parentDesiredState) {
   if (record.workloadType !== 'project-dependency' || record.status === 'removed') return 'skip';
   if (parentDesiredState === 'stopped') return runtimeState === 'running' ? 'stop' : runtimeState === 'missing' ? 'operator-review' : 'skip';
+  if (record.dependency === 'mysql') return 'operator-review';
   if (parentDesiredState !== 'running' || record.desiredState !== 'running') return 'operator-review';
   return runtimeState === 'missing' ? 'operator-review' : runtimeState === 'running' ? 'verify' : 'start';
 }
@@ -1990,7 +2703,7 @@ async function recoverProjectDependencyWorkloads() {
       const state = runtimeId ? await inspectContainerState(runtimeId) : 'missing';
       const action = !parent || parent.status === 'removed' ? 'operator-review' : projectDependencyBootRecoveryAction(record, state, parent.desiredState);
       if (action === 'operator-review') {
-        await writeRecord({ ...record, status: 'unknown', updatedAt: new Date().toISOString(), error: 'Dependency container is missing during recovery' });
+        await writeRecord({ ...record, status: 'unknown', updatedAt: new Date().toISOString(), error: record.dependency === 'mysql' ? 'Legacy per-project MySQL workload is retired; migrate to the shared service before restarting' : 'Dependency container is missing during recovery' });
         results.push({ workloadId: record.id, status: 'operator-review' });
         continue;
       }
@@ -2103,21 +2816,43 @@ async function createProjectEnvironmentBackup(request) {
   const app = await readRecord(request.applicationWorkloadId);
   assert(app.workloadType === 'project-service' && app.repositoryId === request.repositoryId && app.environmentId === request.environmentId && app.profileId === request.profileId && app.profileVersion === request.profileVersion && app.releaseId,
     'Project backup application workload identity does not match its environment');
-  const expectedDependencies = request.enabledDependencies.map((name) => ({ name, workloadId: projectDependencyWorkloadId(request.environmentId, name) }));
-  assert(JSON.stringify(app.dependencies ?? []) === JSON.stringify(expectedDependencies), 'Project backup application dependency set does not match its environment');
+  const actualDependencies = (app.dependencies ?? []).map((item) => item.name).sort();
+  const expectedDependencies = [...request.enabledDependencies].sort();
+  assert(JSON.stringify(actualDependencies) === JSON.stringify(expectedDependencies)
+    && (app.dependencies ?? []).every((item) => isValidProjectServiceDependency(item, request.environmentId, true)), 'Project backup application dependency set does not match its environment');
   assert(app.projectMounts?.storage, 'Project backup requires the canonical application storage mount');
   await verifyProjectServiceMounts(app.projectMounts, request.repositoryId, app.id, app.releaseId);
   const mysqlId = projectDependencyWorkloadId(request.environmentId, 'mysql');
-  const mysql = await readRecord(mysqlId);
-  assert(mysql.workloadType === 'project-dependency' && mysql.dependency === 'mysql' && mysql.repositoryId === request.repositoryId
-    && mysql.environmentId === request.environmentId, 'Project backup requires the registered MySQL dependency');
+  const sharedMysql = app.dependencies?.find((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id);
+  let mysql = null;
+  let mysqlRuntimeId;
+  let mysqlWasRunning;
+  let databaseName = 'app';
+  if (sharedMysql) {
+    const database = await readSharedProjectDatabaseRecord(request.repositoryId, request.environmentId);
+    assert(database.status === 'ready', 'Project backup requires an active shared MySQL database grant');
+    const service = await ensureSharedMySqlService();
+    mysqlRuntimeId = service.workload.runtimeId;
+    mysqlWasRunning = true;
+    databaseName = database.database;
+    if (request.allowDatabaseIntegrityFailure === true) {
+      assert(await sharedProjectDatabaseExists(request.repositoryId, mysqlRuntimeId, databaseName), 'Cannot create a safety backup because the shared MySQL database is missing');
+    } else {
+      await verifySharedMySqlProjectDatabase(request.repositoryId, request.environmentId, mysqlRuntimeId, database);
+    }
+  } else {
+    mysql = await readRecord(mysqlId);
+    assert(mysql.workloadType === 'project-dependency' && mysql.dependency === 'mysql' && mysql.repositoryId === request.repositoryId
+      && mysql.environmentId === request.environmentId, 'Project backup requires the registered MySQL dependency');
+    mysqlRuntimeId = mysql.runtimeId ?? await resolveRuntimeId(mysql);
+    assert(mysqlRuntimeId, 'Project backup MySQL runtime identity is missing');
+    await verifyProjectDependency(mysql, mysqlRuntimeId);
+    mysqlWasRunning = await inspectContainerState(mysqlRuntimeId) === 'running';
+  }
   const appRuntimeId = app.runtimeId ?? await resolveRuntimeId(app);
-  const mysqlRuntimeId = mysql.runtimeId ?? await resolveRuntimeId(mysql);
   assert(appRuntimeId && mysqlRuntimeId, 'Project backup workload runtime identity is missing');
-  await verifyProjectDependency(mysql, mysqlRuntimeId);
   const appWasRunning = await inspectContainerState(appRuntimeId) === 'running';
-  const mysqlWasRunning = await inspectContainerState(mysqlRuntimeId) === 'running';
-  if (appWasRunning && !mysqlWasRunning) throw new Error('Cannot back up a running application while its MySQL dependency is stopped');
+  if (appWasRunning && !mysqlWasRunning) throw new Error('Cannot back up a running application while its MySQL service is stopped');
   if (request.enabledDependencies.includes('redis')) {
     const redisId = projectDependencyWorkloadId(request.environmentId, 'redis');
     const redis = await readRecord(redisId);
@@ -2129,15 +2864,16 @@ async function createProjectEnvironmentBackup(request) {
     await runPodman(['stop', '--time', '10', appRuntimeId], 30_000);
     await writeRecord({ ...app, runtimeId: appRuntimeId, status: 'stopped', updatedAt: new Date().toISOString() });
   }
-  if (!mysqlWasRunning) await startProjectDependencyWorkload(mysqlId);
+  if (!mysqlWasRunning && !sharedMysql) await startProjectDependencyWorkload(mysqlId);
   const mounts = await stageProjectBackupMounts(request.repositoryId, request.environmentId, request.backupId);
   let backupDirectory;
   try {
     const key = decodeProjectBackupKey((await fs.readFile(path.join(mounts.secrets, 'backup.key'), 'utf8')).trim());
     await assertSafeBackupTree(app.projectMounts.storage);
-    const dump = await runPodman(['exec', mysqlRuntimeId, 'mysqldump', '--defaults-extra-file=/run/secrets/mysql-root.cnf', '--single-transaction', '--routines', '--triggers', '--events', '--add-drop-database', '--databases', 'app'], 900_000, MAX_BACKUP_ARTIFACT_BYTES + 1);
+    const dump = await runPodman(['exec', mysqlRuntimeId, 'mysqldump', '--defaults-extra-file=/run/secrets/mysql-root.cnf', '--single-transaction', '--routines', '--triggers', '--events', '--add-drop-database', '--databases', databaseName], 900_000, MAX_BACKUP_ARTIFACT_BYTES + 1);
     const databasePlaintext = Buffer.from(dump.stdout, 'utf8');
     assert(databasePlaintext.length > 0 && databasePlaintext.length <= MAX_BACKUP_ARTIFACT_BYTES, 'MySQL logical backup is empty or exceeds the 256 MiB safety limit');
+    if (sharedMysql) assertSharedProjectDatabaseDump(databasePlaintext, request.repositoryId);
     const storageResult = await runBinaryCommand('/usr/bin/tar', ['--numeric-owner', '--create', '--gzip', '--file', '-', '--directory', app.projectMounts.storage, '.']);
     assert(storageResult.stdout.length > 0 && storageResult.stdout.length <= MAX_BACKUP_ARTIFACT_BYTES, 'Project storage backup is empty or exceeds the 256 MiB safety limit');
     const identity = { backupId: request.backupId, repositoryId: request.repositoryId, environmentId: request.environmentId };
@@ -2165,7 +2901,7 @@ async function createProjectEnvironmentBackup(request) {
     return result;
   } finally {
     await unstageProjectBackupMounts(request.repositoryId, request.environmentId, request.backupId).catch(() => {});
-    if (!mysqlWasRunning) await stopProjectDependencyWorkload(mysqlId).catch(() => {});
+    if (!mysqlWasRunning && !sharedMysql) await stopProjectDependencyWorkload(mysqlId).catch(() => {});
     if (appWasRunning) await startProjectServiceWorkload(app.id);
   }
 }
@@ -2175,29 +2911,56 @@ async function restoreProjectEnvironmentBackup(request) {
   const app = await readRecord(request.applicationWorkloadId);
   assert(app.workloadType === 'project-service' && app.repositoryId === request.repositoryId && app.environmentId === request.environmentId && app.profileId === request.profileId && app.profileVersion === request.profileVersion && app.releaseId,
     'Project restore application workload identity does not match its environment');
-  const expectedDependencies = request.enabledDependencies.map((name) => ({ name, workloadId: projectDependencyWorkloadId(request.environmentId, name) }));
-  assert(JSON.stringify(app.dependencies ?? []) === JSON.stringify(expectedDependencies), 'Project restore application dependency set does not match its environment');
+  const actualDependencies = (app.dependencies ?? []).map((item) => item.name).sort();
+  const expectedDependencies = [...request.enabledDependencies].sort();
+  assert(JSON.stringify(actualDependencies) === JSON.stringify(expectedDependencies)
+    && (app.dependencies ?? []).every((item) => isValidProjectServiceDependency(item, request.environmentId, true)), 'Project restore application dependency set does not match its environment');
   assert(app.projectMounts?.storage, 'Project restore requires the canonical application storage mount');
   await verifyProjectServiceMounts(app.projectMounts, request.repositoryId, app.id, app.releaseId);
   const mysqlId = projectDependencyWorkloadId(request.environmentId, 'mysql');
-  const mysql = await readRecord(mysqlId);
-  assert(mysql.workloadType === 'project-dependency' && mysql.dependency === 'mysql' && mysql.repositoryId === request.repositoryId
-    && mysql.environmentId === request.environmentId, 'Project restore requires the registered MySQL dependency');
+  const sharedMysql = app.dependencies?.find((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id);
+  let mysql = null;
+  let mysqlRuntimeId;
+  let mysqlWasRunning;
+  let databaseName = 'app';
+  let sharedDatabaseRecord = null;
+  if (sharedMysql) {
+    const database = await readSharedProjectDatabaseRecord(request.repositoryId, request.environmentId);
+    assert(database.status === 'ready', 'Project restore requires an active shared MySQL database grant');
+    sharedDatabaseRecord = database;
+    const service = await ensureSharedMySqlService();
+    mysqlRuntimeId = service.workload.runtimeId;
+    mysqlWasRunning = true;
+    databaseName = database.database;
+  } else {
+    mysql = await readRecord(mysqlId);
+    assert(mysql.workloadType === 'project-dependency' && mysql.dependency === 'mysql' && mysql.repositoryId === request.repositoryId
+      && mysql.environmentId === request.environmentId, 'Project restore requires the registered MySQL dependency');
+    mysqlRuntimeId = mysql.runtimeId ?? await resolveRuntimeId(mysql);
+    assert(mysqlRuntimeId, 'Project restore MySQL runtime identity is missing');
+    await verifyProjectDependency(mysql, mysqlRuntimeId);
+    mysqlWasRunning = await inspectContainerState(mysqlRuntimeId) === 'running';
+  }
   const redisId = request.enabledDependencies.includes('redis') ? projectDependencyWorkloadId(request.environmentId, 'redis') : null;
   const redis = redisId ? await readRecord(redisId) : null;
   if (redis) assert(redis.workloadType === 'project-dependency' && redis.dependency === 'redis' && redis.repositoryId === request.repositoryId
     && redis.environmentId === request.environmentId, 'Project restore Redis dependency identity does not match its environment');
   const source = await readProjectBackupArtifacts(request, request.backupId);
+  if (sharedMysql) assertSharedProjectDatabaseDump(source.database, request.repositoryId);
   await unstageProjectBackupMounts(request.repositoryId, request.environmentId, request.backupId);
-  const safetyBackupId = randomUUID();
-  await createProjectEnvironmentBackup({ ...request, backupId: safetyBackupId });
-  const safety = await readProjectBackupArtifacts(request, safetyBackupId);
-  await unstageProjectBackupMounts(request.repositoryId, request.environmentId, safetyBackupId);
+  let safetyBackupId = null;
+  let safety = null;
+  if (!sharedMysql || await sharedProjectDatabaseExists(request.repositoryId, mysqlRuntimeId, databaseName)) {
+    safetyBackupId = randomUUID();
+    await createProjectEnvironmentBackup({ ...request, backupId: safetyBackupId, ...(sharedMysql ? { allowDatabaseIntegrityFailure: true } : {}) });
+    safety = await readProjectBackupArtifacts(request, safetyBackupId);
+    await unstageProjectBackupMounts(request.repositoryId, request.environmentId, safetyBackupId);
+  } else {
+    await appendAudit('shared-mysql.project.restore.safety-backup-skipped', { repositoryId: request.repositoryId, environmentId: request.environmentId, reason: 'database-missing; no existing database contents to preserve' }).catch(() => {});
+  }
   const appRuntimeId = app.runtimeId ?? await resolveRuntimeId(app);
-  const mysqlRuntimeId = mysql.runtimeId ?? await resolveRuntimeId(mysql);
   assert(appRuntimeId && mysqlRuntimeId, 'Project restore workload runtime identity is missing');
   const appWasRunning = await inspectContainerState(appRuntimeId) === 'running';
-  const mysqlWasRunning = await inspectContainerState(mysqlRuntimeId) === 'running';
   const redisWasRunning = redis ? await inspectContainerState(redis.runtimeId ?? await resolveRuntimeId(redis)) === 'running' : false;
   if (appWasRunning && !mysqlWasRunning) throw new Error('Cannot restore while a running application has a stopped MySQL dependency');
   if (appWasRunning && redis && !redisWasRunning) throw new Error('Cannot restore while a running application has a stopped Redis dependency');
@@ -2217,7 +2980,7 @@ async function restoreProjectEnvironmentBackup(request) {
     await fs.mkdir(restoreDirectory, { mode: 0o700 });
     await runBinaryCommand('/usr/bin/tar', ['--extract', '--gzip', '--file', archivePath, '--directory', restoreDirectory, '--no-same-owner', '--no-same-permissions']);
     await assertSafeBackupTree(restoreDirectory);
-    if (!mysqlWasRunning) await startProjectDependencyWorkload(mysqlId);
+    if (!mysqlWasRunning && !sharedMysql) await startProjectDependencyWorkload(mysqlId);
     if (redis) {
       await startProjectDependencyWorkload(redisId);
       const redisRecord = await readRecord(redisId);
@@ -2227,6 +2990,7 @@ async function restoreProjectEnvironmentBackup(request) {
     }
     databaseChanged = true;
     await runPodmanWithInput(['exec', '-i', mysqlRuntimeId, 'mysql', '--defaults-extra-file=/run/secrets/mysql-root.cnf'], source.database, 900_000, 32_768);
+    if (sharedMysql && sharedDatabaseRecord) await restoreSharedProjectDatabaseAccess(request.repositoryId, request.environmentId, mysqlRuntimeId, sharedDatabaseRecord);
     storageSwap = await replaceProjectStorageContents(app.projectMounts.storage, restoreDirectory, restoreMounts.backups, restoreToken);
     await startProjectServiceWorkload(app.id);
     if (!appWasRunning) {
@@ -2234,7 +2998,7 @@ async function restoreProjectEnvironmentBackup(request) {
       await writeRecord({ ...app, runtimeId: appRuntimeId, status: 'stopped', desiredState: 'stopped', updatedAt: new Date().toISOString() });
     }
     if (!redisWasRunning && redis) await stopProjectDependencyWorkload(redisId);
-    if (!mysqlWasRunning) await stopProjectDependencyWorkload(mysqlId);
+    if (!mysqlWasRunning && !sharedMysql) await stopProjectDependencyWorkload(mysqlId);
     const storageCommit = await storageSwap.commit();
     const result = {
       backupId: request.backupId, safetyBackupId, repositoryId: request.repositoryId,
@@ -2247,7 +3011,15 @@ async function restoreProjectEnvironmentBackup(request) {
   } catch (error) {
     try {
       await runPodman(['stop', '--time', '5', appRuntimeId], 30_000).catch(() => {});
-      if (databaseChanged) await runPodmanWithInput(['exec', '-i', mysqlRuntimeId, 'mysql', '--defaults-extra-file=/run/secrets/mysql-root.cnf'], safety.database, 900_000, 32_768);
+      if (databaseChanged) {
+        if (safety) {
+          await runPodmanWithInput(['exec', '-i', mysqlRuntimeId, 'mysql', '--defaults-extra-file=/run/secrets/mysql-root.cnf'], safety.database, 900_000, 32_768);
+          if (sharedMysql && sharedDatabaseRecord) await restoreSharedProjectDatabaseAccess(request.repositoryId, request.environmentId, mysqlRuntimeId, sharedDatabaseRecord);
+        } else if (sharedMysql && sharedDatabaseRecord) {
+          await runPodmanWithInput(['exec', '-i', mysqlRuntimeId, 'mysql', '--defaults-extra-file=/run/secrets/mysql-root.cnf'], sharedProjectDatabaseRevokeSql(request.repositoryId), 30_000, 4096).catch(() => {});
+          await writeSharedProjectDatabaseRecord({ ...sharedDatabaseRecord, status: 'revoked', quotaEnforced: false, quotaInfo: null, updatedAt: new Date().toISOString() }).catch(() => {});
+        }
+      }
       if (storageSwap) await storageSwap.rollback();
       if (appWasRunning) await startProjectServiceWorkload(app.id);
       else {
@@ -2255,12 +3027,12 @@ async function restoreProjectEnvironmentBackup(request) {
         await writeRecord({ ...app, runtimeId: appRuntimeId, status: 'stopped', desiredState: 'stopped', updatedAt: new Date().toISOString() }).catch(() => {});
       }
       if (!redisWasRunning && redis) await stopProjectDependencyWorkload(redisId).catch(() => {});
-      if (!mysqlWasRunning) await stopProjectDependencyWorkload(mysqlId).catch(() => {});
+      if (!mysqlWasRunning && !sharedMysql) await stopProjectDependencyWorkload(mysqlId).catch(() => {});
     } catch (rollbackError) {
       await appendAudit('project-environment.backup.rollback-failed', { repositoryId: request.repositoryId, environmentId: request.environmentId, backupId: request.backupId, safetyBackupId, error: 'automatic rollback failed; operator review required' }).catch(() => {});
-      throw new Error('Project restore failed and automatic rollback requires operator review; the safety backup has been retained');
+      throw new Error(safetyBackupId ? 'Project restore failed and automatic rollback requires operator review; the safety backup has been retained' : 'Project restore failed; shared MySQL project access was revoked and operator review is required');
     }
-    throw new Error('Project restore failed; the previous database and storage state was restored from the automatic safety backup');
+    throw new Error(safetyBackupId ? 'Project restore failed; the previous database and storage state was restored from the automatic safety backup' : 'Project restore failed; no previous database existed, and project access remains revoked');
   } finally {
     await fs.rm(archivePath, { force: true }).catch(() => {});
     await fs.rm(restoreDirectory, { recursive: true, force: true }).catch(() => {});
@@ -2274,7 +3046,9 @@ async function createProjectServiceWorkload(request) {
   const environmentId = safeId(request.environmentId);
   assert(typeof request.profileId === 'string' && /^[a-z][a-z0-9-]{1,63}$/.test(request.profileId) && Number.isInteger(request.profileVersion) && request.profileVersion >= 1 && request.profileVersion <= 1000, 'Project-service profile identity is invalid');
   assert(Array.isArray(request.dependencies) && new Set(request.dependencies.map((item) => item.name)).size === request.dependencies.length
-    && request.dependencies.every((item) => ['mysql', 'redis'].includes(item.name) && projectDependencyWorkloadId(environmentId, item.name) === item.workloadId), 'Project-service dependency workload identities are invalid');
+    && request.dependencies.every((item) => isValidNewProjectServiceDependency(item, environmentId)), 'New project-service workloads must use shared MySQL and project-scoped Redis only');
+  if (request.profileId === 'laravel-php') assert(request.profileVersion >= 5 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'New Laravel workloads require laravel-php@5 or later and the shared MySQL service');
+  if (request.profileId === 'project-dependency-acceptance') assert(request.profileVersion >= 2 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'The legacy per-project MySQL acceptance profile is retired; use version 2 with shared MySQL');
   const releaseId = safeId(request.releaseId);
   const image = safeImage(request.image);
   const resources = safeResources(request.resources);
@@ -2291,6 +3065,13 @@ async function createProjectServiceWorkload(request) {
   }
   if (existing?.status === 'removed') {
     throw new Error('Removed project-service workload IDs are terminal; register a new project environment before provisioning again');
+  }
+  if (existing?.status === 'unknown') {
+    const runtimeId = await resolveRuntimeId(existing);
+    if (runtimeId) {
+      await removeLegacyProjectServiceForReprovision(existing, runtimeId);
+      existing = null;
+    }
   }
   if (existing?.status === 'unknown') {
     const runtimeId = await resolveRuntimeId(existing);
@@ -2320,9 +3101,13 @@ async function createProjectServiceWorkload(request) {
   let projectMounts = null;
   let projectPod = null;
   try {
+    const currentRecords = await readWorkloadRecords();
+    await assertProjectContainersAccounted(repositoryId, currentRecords);
+    await assertProjectPodMembersAccounted(repositoryId, currentRecords);
+    if (!existing) await removeEmptyLegacyProjectPod(repositoryId);
     projectPod = await ensureProjectPod(repositoryId);
     await applyProjectEnvironmentDiskQuota(repositoryId, id, reservationResources.diskMiB);
-    projectMounts = await stageProjectServiceMounts(repositoryId, id, releaseId);
+    projectMounts = await stageProjectServiceMounts(repositoryId, id, releaseId, request.dependencies.some((dependency) => dependency.serviceId === SHARED_MYSQL_SERVICE.id));
     await verifyProjectServiceMounts(projectMounts, repositoryId, id);
     const workload = await createWorkload({
       operation: 'container.create', workloadId: id, workloadType: 'project-service', repositoryId, environmentId, profileId: request.profileId, profileVersion: request.profileVersion, dependencies: request.dependencies,
@@ -2383,7 +3168,7 @@ fclose($socket);
 $env = @parse_ini_file('/app/.env', false, INI_SCANNER_RAW);
 if (!is_array($env)) { fwrite(STDERR, 'Project runtime configuration is unreadable'); exit(1); }
 if (($env['DB_CONNECTION'] ?? '') === 'mysql') {
-  try { $pdo = new PDO('mysql:host=127.0.0.1;port=3306;dbname=' . ($env['DB_DATABASE'] ?? 'app'), $env['DB_USERNAME'] ?? '', $env['DB_PASSWORD'] ?? '', [PDO::ATTR_TIMEOUT => 2]); $pdo->query('SELECT 1'); }
+  try { $dsn = !empty($env['DB_SOCKET']) ? 'mysql:unix_socket=' . $env['DB_SOCKET'] . ';dbname=' . ($env['DB_DATABASE'] ?? '') : 'mysql:host=127.0.0.1;port=3306;dbname=' . ($env['DB_DATABASE'] ?? 'app'); $pdo = new PDO($dsn, $env['DB_USERNAME'] ?? '', $env['DB_PASSWORD'] ?? '', [PDO::ATTR_TIMEOUT => 2]); $pdo->query('SELECT 1'); }
   catch (Throwable $error) { fwrite(STDERR, 'MySQL application authentication failed'); exit(1); }
 }
 if (isset($env['REDIS_PASSWORD'])) {
@@ -2428,12 +3213,29 @@ export function validateProjectServiceCgroupV2Limits(values, resources) {
     'Project-service cgroup pids.max is missing, unbounded or exceeds its reservation');
   return { memoryMax: memory.toString(), cpuMax: cpu.join(' '), pidsMax: pids.toString() };
 }
+export function projectServiceCgroupTarget(cgroupRoot, cgroupPath, hasContainerSubgroup = false) {
+  assert(typeof cgroupRoot === 'string' && path.isAbsolute(cgroupRoot), 'Cgroup root must be an absolute path');
+  assert(typeof cgroupPath === 'string' && cgroupPath.length > 0 && !cgroupPath.split('/').includes('..'), 'Podman did not report a safe project-service cgroup path');
+  const root = path.resolve(cgroupRoot);
+  const scopeTarget = path.resolve(root, cgroupPath.replace(/^\/+/, ''));
+  assert(scopeTarget.startsWith(root + path.sep), 'Project-service cgroup path escaped the cgroup v2 root');
+  return hasContainerSubgroup ? path.join(scopeTarget, 'container') : scopeTarget;
+}
+
 async function verifyProjectServiceCgroupV2Limits(runtimeId, resources) {
   const cgroupPath = (await runPodman(['inspect', '--format', '{{.State.CgroupPath}}', runtimeId])).stdout.trim();
-  assert(cgroupPath && !cgroupPath.split('/').includes('..'), 'Podman did not report a safe project-service cgroup path');
   const cgroupRoot = '/sys/fs/cgroup';
-  const target = path.resolve(cgroupRoot, cgroupPath.replace(/^\/+/, ''));
-  assert(target.startsWith(cgroupRoot + path.sep), 'Project-service cgroup path escaped the cgroup v2 root');
+  const scopeTarget = projectServiceCgroupTarget(cgroupRoot, cgroupPath);
+  const containerTarget = projectServiceCgroupTarget(cgroupRoot, cgroupPath, true);
+  let hasContainerSubgroup = false;
+  try {
+    const child = await fs.stat(containerTarget);
+    assert(child.isDirectory(), 'Project-service container cgroup subgroup is not a directory');
+    hasContainerSubgroup = true;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  const target = hasContainerSubgroup ? containerTarget : scopeTarget;
   const realTarget = await fs.realpath(target);
   assert(realTarget === target, 'Project-service cgroup path is not canonical');
   const controllers = await fs.readFile(path.join(cgroupRoot, 'cgroup.controllers'), 'utf8');
@@ -2456,7 +3258,7 @@ async function startProjectServiceWorkload(workloadId) {
   const reservations = await readReservations();
   const reservation = reservations.find((item) => item.repositoryId === record.repositoryId && item.status !== 'released');
   assert(resourceReservationMatches(reservation, record.reservationResources ?? record.resources), 'Project-service aggregate resource reservation is missing or does not match the workload');
-  const projectMounts = await stageProjectServiceMounts(record.repositoryId, record.id, record.releaseId);
+  const projectMounts = await stageProjectServiceMounts(record.repositoryId, record.id, record.releaseId, Boolean(record.projectMounts.mysqlSocket));
   await verifyProjectServiceMounts(projectMounts, record.repositoryId, record.id);
   const existingRuntimeId = record.runtimeId ?? await resolveRuntimeId(record);
   assert(existingRuntimeId, 'Project-service runtime container is missing; operator review is required');
@@ -2467,13 +3269,24 @@ async function startProjectServiceWorkload(workloadId) {
   for (const dependencyName of ['mysql', 'redis']) {
     const dependency = dependencies.find((item) => item.name === dependencyName);
     if (!dependency) continue;
-    assert(record.environmentId && dependency.workloadId === projectDependencyWorkloadId(record.environmentId, dependencyName),
-      'Project-service dependency identity does not match its registered environment');
-    const dependencyRecord = await readRecord(dependency.workloadId);
-    assert(dependencyRecord.workloadType === 'project-dependency' && dependencyRecord.repositoryId === record.repositoryId
-      && dependencyRecord.environmentId === record.environmentId && dependencyRecord.dependency === dependencyName
-      && dependencyRecord.status !== 'removed', `Required project ${dependencyName} workload is missing or has a mismatched identity`);
-    dependencyResults.push({ dependency: dependencyName, result: await startProjectDependencyWorkload(dependencyRecord.id) });
+    assert(record.environmentId, 'Project-service dependency environment identity is missing');
+    if (dependencyName === 'mysql' && dependency.serviceId === SHARED_MYSQL_SERVICE.id) {
+      assert(record.projectMounts.mysqlSocket === '/var/lib/vps-sandbox-mounts/projects/' + record.repositoryId + '/' + record.id + '/mysql-socket',
+        'Shared MySQL socket is not mounted into the project application');
+      const shared = await ensureSharedMySqlService();
+      const database = await readSharedProjectDatabaseRecord(record.repositoryId, record.environmentId);
+      assert(database.status === 'ready', 'Shared MySQL project database is not provisioned or has been revoked');
+      const integrity = await verifySharedMySqlProjectDatabase(record.repositoryId, record.environmentId, shared.workload.runtimeId, database);
+      dependencyResults.push({ dependency: dependencyName, result: { serviceId: SHARED_MYSQL_SERVICE.id, status: shared.workload.status, database: database.database, integrity } });
+    } else {
+      assert(dependency.workloadId === projectDependencyWorkloadId(record.environmentId, dependencyName),
+        'Project-service dependency identity does not match its registered environment');
+      const dependencyRecord = await readRecord(dependency.workloadId);
+      assert(dependencyRecord.workloadType === 'project-dependency' && dependencyRecord.repositoryId === record.repositoryId
+        && dependencyRecord.environmentId === record.environmentId && dependencyRecord.dependency === dependencyName
+        && dependencyRecord.status !== 'removed', `Required project ${dependencyName} workload is missing or has a mismatched identity`);
+      dependencyResults.push({ dependency: dependencyName, result: await startProjectDependencyWorkload(dependencyRecord.id) });
+    }
   }
 
   const pod = await inspectProjectPod(record.repositoryId);
@@ -2524,6 +3337,32 @@ async function stopProjectServiceWorkload(workloadId) {
   return { workload: stopped, stopped: true };
 }
 
+async function cleanupProjectEnvironmentWorkloads(repositoryId) {
+  safeRepositoryId(repositoryId);
+  const records = (await readWorkloadRecords()).filter((record) =>
+    ['project-service', 'project-dependency'].includes(record.workloadType) && record.repositoryId === repositoryId);
+  const active = records.filter((record) => record.status !== 'removed');
+  assert(active.length === 0,
+    'Cannot retire project environment while runtime workload records are not removed; deprovision and reconcile them first');
+
+  const dependencies = records.filter((record) => record.workloadType === 'project-dependency');
+  const services = records.filter((record) => record.workloadType === 'project-service');
+  for (const record of dependencies) {
+    assert(['mysql', 'redis'].includes(record.dependency), 'Project dependency record has an unsupported identity');
+    await removeProjectDependencyWorkload({ workloadId: record.id, repositoryId, dependency: record.dependency });
+  }
+  for (const record of services) {
+    assert(typeof record.releaseId === 'string' && record.projectMounts?.releaseId === record.releaseId,
+      'Removed project-service record has no matching persisted release identity; operator review required');
+    await removeProjectServiceWorkload({
+      workloadId: record.id, repositoryId, releaseId: record.releaseId,
+      sharedMysqlEnabled: record.dependencies?.some((dependency) => dependency.name === 'mysql' && dependency.scope === 'shared') === true,
+    });
+  }
+  await appendAudit('project-environment.workloads.cleaned', { repositoryId, dependencyCount: dependencies.length, serviceCount: services.length });
+  return { repositoryId, cleaned: true, dependencyCount: dependencies.length, serviceCount: services.length };
+}
+
 async function removeProjectServiceWorkload(request) {
   const { workloadId, repositoryId, releaseId } = request;
   const record = await readRecord(workloadId).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
@@ -2532,7 +3371,7 @@ async function removeProjectServiceWorkload(request) {
     assert(!containers.some((container) => container.workloadId === workloadId || container.name === 'vps-wl-' + workloadId),
       'Project-service workload record is missing but a container with its identity still exists; operator reconciliation is required');
     await removeProjectPodIfEmpty(repositoryId);
-    await unstageProjectServiceMounts(repositoryId, workloadId, releaseId);
+    await unstageProjectServiceMounts(repositoryId, workloadId, releaseId, request.sharedMysqlEnabled === true);
     await appendAudit('project-service.removed-missing-record', { workloadId, repositoryId, releaseId });
     return { workload: null, removed: true, notFound: true };
   }
@@ -2746,14 +3585,10 @@ export function assertTaskWorkspaceWritable(record) {
 
 async function runPodmanWithInput(args, input, timeout = DEFAULT_TIMEOUT_MS, maxBuffer = MAX_RESPONSE_BYTES) {
   return await new Promise((resolve, reject) => {
-    const child = execFile(PODMAN, ['--cgroup-manager=cgroupfs', ...args], {
+    const invocation = buildPodmanInvocation(args);
+    const child = execFile(invocation.command, invocation.args, {
       encoding: 'utf8', timeout, maxBuffer,
-      env: {
-        PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-        HOME: '/var/lib/vps-sandbox',
-        XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR ?? '',
-        DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS ?? '',
-      },
+      env: buildPodmanEnvironment(),
     }, (error, stdout, stderr) => {
       if (error) {
         error.stdout = stdout ?? '';
@@ -3273,20 +4108,41 @@ async function dashboardInventory() {
       };
     }));
   const unmatchedContainers = containers
-    .filter((container) => !container.workloadId || !recordIds.has(container.workloadId))
+    .filter((container) => container.workloadType === 'task' && (!container.workloadId || !recordIds.has(container.workloadId)))
     .map((container) => ({
       containerId: container.containerId,
       runtimeState: container.state,
       createdAt: container.createdAt,
       associationStatus: 'unmatched',
     }));
+  const [sharedMysqlResult, sharedDatabaseRecords] = await Promise.all([
+    inspectSharedMysqlService().then((result) => ({ status: 'available', result })).catch((error) => ({ status: error.code === 'ENOENT' ? 'not-provisioned' : 'unavailable', error: error instanceof Error ? error.message.slice(0, 240) : 'inspection failed' })),
+    listSharedProjectDatabaseRecords({ createIfMissing: false }).catch((error) => { throw error; }),
+  ]);
+  const sharedMysql = sharedMysqlResult.status === 'available'
+    ? { status: sharedMysqlResult.result.workload.status, desiredState: sharedMysqlResult.result.workload.desiredState, serviceId: SHARED_MYSQL_SERVICE.id, image: SHARED_MYSQL_SERVICE.image, resources: SHARED_MYSQL_SERVICE.resources, quotaInfo: sharedMysqlResult.result.workload.quotaInfo, health: sharedMysqlResult.result.health }
+    : { status: sharedMysqlResult.status, error: sharedMysqlResult.error ?? null };
+  const activeDatabaseRecords = sharedDatabaseRecords.filter((record) => record.status !== 'retired');
   return {
     collectedAt: new Date().toISOString(),
     workloads,
     unmatchedContainers,
+    sharedServices: {
+      mysql: {
+        ...sharedMysql,
+        projectDatabaseCount: activeDatabaseRecords.length,
+        allocatedDatabaseQuotaMiB: activeDatabaseRecords.reduce((total, record) => total + record.quotaMiB, 0),
+        databaseQuotaCapacityMiB: SHARED_MYSQL_SERVICE.projectDatabaseCapacityMiB,
+        projectDatabaseQuotaMiB: SHARED_MYSQL_SERVICE.projectDatabaseQuotaMiB,
+        maxConnectionsPerProject: SHARED_MYSQL_SERVICE.projectMaxConnections,
+        databases: activeDatabaseRecords.map((record) => ({ repositoryId: record.repositoryId, database: record.database, status: record.status, quotaMiB: record.quotaMiB, quotaEnforced: record.quotaEnforced, maxConnections: record.maxConnections })),
+      },
+    },
     sources: {
       workloadRegistry: 'available',
       podmanInventory: 'available',
+      sharedMysqlService: sharedMysqlResult.status,
+      sharedProjectDatabases: 'available',
     },
   };
 }
@@ -3310,6 +4166,20 @@ export function projectServiceBootRecoveryAction(record, runtimeState) {
   if (record.status === 'creating') return runtimeState === 'missing' ? 'operator-review' : 'reconcile-create';
   if (record.status === 'created' || record.status === 'stopped') return runtimeState === 'missing' ? 'operator-review' : runtimeState === 'running' ? 'stop' : record.status === 'created' && runtimeState === 'exited' ? 'reconcile-create' : 'skip';
   return 'operator-review';
+}
+
+export function safeError(error) {
+  const message = error instanceof Error ? error.message : String(error ?? 'Unknown runtime error');
+  return redactSensitiveText(message).slice(0, 500);
+}
+
+export function projectServiceRecoveryFailureRecord(record, error, updatedAt = new Date().toISOString()) {
+  return {
+    ...record,
+    status: 'unknown',
+    error: safeError(error),
+    updatedAt,
+  };
 }
 
 export function projectServiceMissingWorkloadReconciliationAllowed(record, runtimeId, containers, namedContainerExists = false) {
@@ -3374,8 +4244,30 @@ async function recoverProjectServiceWorkloads() {
       }
       });
     } catch (error) {
-      results.push({ workloadId: candidate.id, action: 'error', error: safeError(error) });
-      await appendAudit('project-service.boot-recovery.failed', { workloadId: candidate.id, repositoryId: candidate.repositoryId, error: safeError(error) });
+      const message = safeError(error);
+      let latestRecord = candidate;
+      try { latestRecord = await readRecord(candidate.id); } catch {}
+      const quarantined = projectServiceRecoveryFailureRecord(latestRecord, message);
+      try {
+        await writeRecord(quarantined);
+      } catch (recordError) {
+        await appendAudit('project-service.boot-recovery.failed', {
+          workloadId: candidate.id,
+          repositoryId: candidate.repositoryId,
+          error: message,
+          quarantineWriteError: safeError(recordError),
+        });
+        results.push({ workloadId: candidate.id, action: 'error', error: message, quarantineFailed: true });
+        continue;
+      }
+      results.push({ workloadId: candidate.id, action: 'operator-review', status: 'unknown', error: message });
+      await appendAudit('project-service.boot-recovery.review-required', {
+        workloadId: candidate.id,
+        repositoryId: candidate.repositoryId,
+        previousStatus: latestRecord.status,
+        error: message,
+        restartBlocked: true,
+      });
     }
   }
   const summary = { scanned: records.length, recovered: results.filter((item) => ['start', 'stop', 'remove', 'reconcile-create', 'reconcile-stopped'].includes(item.action)).length, operatorReview: results.filter((item) => ['operator-review', 'error'].includes(item.action)).length, results };
@@ -3406,6 +4298,15 @@ async function execute(request) {
   if (request.operation === 'image.inspect' || request.operation === 'image.pull') return imageOperation(request);
   if (request.operation === 'container.create') return createWorkload(request);
   if (request.operation === 'project-service.recover') return recoverProjectServiceWorkloads();
+  if (request.operation === 'shared-mysql.ensure') return ensureSharedMySqlService();
+  if (request.operation === 'shared-mysql.inspect') return inspectSharedMySqlService();
+  if (request.operation === 'shared-mysql.stop') return stopSharedMySqlService();
+  if (request.operation === 'shared-mysql.recover') return recoverSharedMySqlService();
+  if (request.operation === 'shared-mysql.project.prepare') return prepareSharedMySqlProject(request);
+  if (request.operation === 'shared-mysql.project.inspect') return inspectSharedMySqlProject(request);
+  if (request.operation === 'shared-mysql.project.provision') return provisionSharedMySqlProject(request);
+  if (request.operation === 'shared-mysql.project.revoke') return revokeSharedMySqlProject(request, false);
+  if (request.operation === 'shared-mysql.project.retire') return revokeSharedMySqlProject(request, true);
   if (request.operation === 'project-dependency.prepare-secrets') return prepareProjectDependencySecrets(request);
   if (request.operation === 'project-dependency.create') return createProjectDependencyWorkload(request);
   if (request.operation === 'project-dependency.inspect') return inspectProjectDependencyWorkload(request.workloadId);
@@ -3420,6 +4321,7 @@ async function execute(request) {
   if (request.operation === 'project-service.start') return startProjectServiceWorkload(request.workloadId);
   if (request.operation === 'project-service.stop') return stopProjectServiceWorkload(request.workloadId);
   if (request.operation === 'project-service.remove') return removeProjectServiceWorkload(request);
+  if (request.operation === 'project-environment.workloads.cleanup') return cleanupProjectEnvironmentWorkloads(request.repositoryId);
   if (request.operation === 'container.list') {
     const entries = await fs.readdir(DATA_DIR, { withFileTypes: true });
     const records = [];
@@ -3537,6 +4439,8 @@ function respond(socket, value) {
 }
 export function durableLockKeys(request) {
   if (request.operation === 'container.create') return ['resource:global', `repository:${request.repositoryId}`, ...(request.worktreeId ? [`worktree:${request.worktreeId}`] : [])];
+  if (['shared-mysql.ensure','shared-mysql.inspect','shared-mysql.stop','shared-mysql.recover'].includes(request.operation)) return ['resource:global', `workload:${SHARED_MYSQL_SERVICE.workloadId}`];
+  if (['shared-mysql.project.prepare','shared-mysql.project.inspect','shared-mysql.project.provision','shared-mysql.project.revoke','shared-mysql.project.retire'].includes(request.operation)) return ['resource:global', `repository:${request.repositoryId}`, `workload:${SHARED_MYSQL_SERVICE.workloadId}`];
   if (request.operation === 'project-service.create' || request.operation === 'project-dependency.create') return ['resource:global', `repository:${request.repositoryId}`, `workload:${request.workloadId}`];
   if (request.operation === 'project-dependency.prepare-secrets') return [`repository:${request.repositoryId}`];
   if (request.operation === 'project-dependency.recover') return ['resource:global'];
@@ -3544,6 +4448,7 @@ export function durableLockKeys(request) {
   if (request.operation === 'project-service.recover') return ['resource:global'];
   if (request.operation === 'project-service.start' || request.operation === 'project-dependency.start') return ['resource:global', `workload:${request.workloadId}`];
   if (request.operation === 'project-service.stop' || request.operation === 'project-dependency.stop') return [`workload:${request.workloadId}`];
+  if (request.operation === 'project-environment.workloads.cleanup') return ['resource:global', `repository:${request.repositoryId}`];
   if (request.operation === 'project-service.remove' || request.operation === 'project-dependency.remove') return ['resource:global', `repository:${request.repositoryId}`, `workload:${request.workloadId}`];
   if (request.operation === 'resource.reserve' || request.operation === 'resource.release') return ['resource:global', `repository:${request.repositoryId}`];
   if (request.operation === 'cleanup.run') return ['cleanup:global'];
@@ -3558,7 +4463,7 @@ export function durableLockKeys(request) {
 }
 
 export function isNewWorkOperation(request) {
-  return ['container.create', 'container.start', 'container.exec', 'sandbox.exec', 'sandbox.fs.write', 'sandbox.execution.start', 'workspace.write.begin', 'project-service.create', 'project-service.start', 'project-dependency.prepare-secrets', 'project-dependency.create', 'project-dependency.start', 'project-backup.create', 'project-backup.restore'].includes(request.operation);
+  return ['container.create', 'container.start', 'container.exec', 'sandbox.exec', 'sandbox.fs.write', 'sandbox.execution.start', 'workspace.write.begin', 'shared-mysql.ensure', 'shared-mysql.stop', 'shared-mysql.recover', 'shared-mysql.project.prepare', 'shared-mysql.project.provision', 'shared-mysql.project.revoke', 'shared-mysql.project.retire', 'project-service.create', 'project-service.start', 'project-dependency.prepare-secrets', 'project-dependency.create', 'project-dependency.start', 'project-backup.create', 'project-backup.restore'].includes(request.operation);
 }
 
 async function executeWithLocks(request) {

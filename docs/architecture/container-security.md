@@ -56,7 +56,7 @@ The administrator must review allowlist changes. Wildcard suffix entries are not
 
 ### Project-service workloads
 
-Project-service workloads remain on `network=none`. They must not inherit task egress access. Private project routing and authenticated reverse-proxy access are separate controls owned by the project-environment and routing work.
+Project-service workloads remain on `network=none`. Each repository-private pod shares only its private network namespace and its own project-scoped user namespace. The latter is pinned to `keep-id:uid=65532,gid=65532` so the non-root dependency image identity maps to the runtime-owned staged mounts; it is shared only by containers in that one project pod and is never the host user namespace. Runtime validation checks the effective UID/GID maps, not only Podman's `HostConfig.UsernsMode` label: Podman 4.9 reports `private` for the infra container while exposing the keep-id mapping in `HostConfig.IDMappings`. Container UID/GID 65532 must map to ID 0 in the rootless caller's namespace, while container root must map to a nonzero subordinate ID. Pods must reject every additional shared namespace. Project services must not inherit task egress access. Private project routing and authenticated reverse-proxy access are separate controls owned by the project-environment and routing work.
 
 ## Workspace mounts
 

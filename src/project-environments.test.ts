@@ -10,15 +10,21 @@ const state = vi.hoisted(() => ({
     persistentEnvironmentPaths: [] as string[],
   },
   profileReady: false,
+  repositoryLockDepth: 0,
 }));
 vi.mock("./config.js", () => ({ config: { get dataDir() { return state.dataDir; } } }));
 vi.mock("./repositories.js", () => ({
   getManagedRepository: async () => ({ ...state.repository, persistentEnvironmentPaths: [...state.repository.persistentEnvironmentPaths] }),
   updateRepository: async (input: { persistentEnvironmentPaths: string[] }) => {
+    if (state.repositoryLockDepth > 0) throw new Error("updateRepository must not reacquire a held repository lock");
     state.repository.persistentEnvironmentPaths = [...input.persistentEnvironmentPaths];
     return state.repository;
   },
-  withRepositoryLock: async (_id: string, operation: (repository: typeof state.repository) => Promise<unknown>) => operation(state.repository),
+  withRepositoryLock: async (_id: string, operation: (repository: typeof state.repository) => Promise<unknown>) => {
+    state.repositoryLockDepth += 1;
+    try { return await operation(state.repository); }
+    finally { state.repositoryLockDepth -= 1; }
+  },
 }));
 vi.mock("./service-profiles.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./service-profiles.js")>();
@@ -30,10 +36,7 @@ vi.mock("./service-profiles.js", async (importOriginal) => {
         ...profile,
         readiness: "deployable",
         runtime: { ...profile.runtime, imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:" + "a".repeat(64) },
-        dependencies: profile.dependencies.map((dependency) => ({
-          ...dependency,
-          imageDigest: `docker.io/library/${dependency.name}@sha256:${dependency.name === "mysql" ? "b" : "c"}` + "0".repeat(63),
-        })),
+        dependencies: profile.dependencies,
       } : profile;
     },
   };
@@ -43,11 +46,20 @@ vi.mock("./service-profiles.js", async (importOriginal) => {
 function dependencyRuntimeMocks() {
   return {
     prepareProjectDependencySecrets: vi.fn().mockResolvedValue({ ok: true }),
+    prepareSharedMysqlProject: vi.fn().mockResolvedValue({ database: { database: 'project_test', username: 'project_test', status: 'ready' }, service: { status: 'running' } }),
+    inspectSharedMysqlService: vi.fn().mockResolvedValue({ workload: { status: 'running' } }),
+    inspectSharedMysqlProjectDatabase: vi.fn().mockResolvedValue({ database: { status: 'ready' } }),
+    revokeSharedMysqlProjectDatabase: vi.fn().mockResolvedValue({ database: { status: 'revoked' } }),
+    retireSharedMysqlProjectDatabase: vi.fn().mockResolvedValue({ database: { status: 'retired' } }),
+    releaseProjectResources: vi.fn().mockResolvedValue({ released: true }),
+    ensureSharedMysqlService: vi.fn().mockResolvedValue({ workload: { status: 'running' } }),
+    stopSharedMysqlService: vi.fn().mockResolvedValue({ stopped: true }),
     createProjectDependencyWorkload: vi.fn(async (input: { workloadId: string }) => ({ workload: { id: input.workloadId, status: "created" } })),
     startProjectDependencyWorkload: vi.fn(async (id: string) => ({ workloadId: id, status: "running", health: { status: "healthy" as const, checkedAt: new Date().toISOString(), checks: ["dependency"] } })),
     inspectProjectDependencyWorkload: vi.fn(async (id: string) => ({ workloadId: id, health: { status: "healthy" as const, checkedAt: new Date().toISOString(), checks: ["dependency"] } })),
     stopProjectDependencyWorkload: vi.fn(async (id: string) => ({ workloadId: id, status: "stopped" })),
     removeProjectDependencyWorkload: vi.fn(async (input: { workloadId: string }) => ({ workloadId: input.workloadId, status: "removed" })),
+    cleanupProjectEnvironmentWorkloads: vi.fn(async () => ({ cleaned: true })),
   };
 }
 
@@ -57,7 +69,7 @@ const previousProjectEnvironmentRoot = process.env.VPS_SANDBOX_PROJECT_ENV_ROOT;
 const previousProjectEnvironmentRootsJson = process.env.VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON;
 delete process.env.VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON;
 process.env.VPS_SANDBOX_PROJECT_ENV_ROOT = path.join(state.dataDir, "project-environments");
-const { backupProjectEnvironment, restoreProjectEnvironmentBackup, deprovisionProjectEnvironment, inspectProjectEnvironment, inspectProjectEnvironmentRuntime, listProjectEnvironments, prepareProjectEnvironmentMountAccess, provisionProjectEnvironment, registerProjectEnvironment, setProjectEnvironmentRelease, startProjectEnvironment, stopProjectEnvironment, updateProjectEnvironment } = await import("./project-environments.js");
+const { backupProjectEnvironment, restoreProjectEnvironmentBackup, deprovisionProjectEnvironment, inspectProjectEnvironment, inspectProjectEnvironmentRuntime, listProjectEnvironments, prepareProjectEnvironmentMountAccess, provisionProjectEnvironment, registerProjectEnvironment, retireProjectEnvironment, setProjectEnvironmentRelease, startProjectEnvironment, stopProjectEnvironment, updateProjectEnvironment } = await import("./project-environments.js");
 
 beforeAll(async () => { await fs.mkdir(state.dataDir, { recursive: true }); });
 afterAll(async () => {
@@ -72,9 +84,9 @@ it("registers a development-only environment with canonical isolated paths and d
   const result = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
   expect(result.created).toBe(true);
   expect(result.environment).toMatchObject({
-    repositoryId: state.repository.id, repositoryFullName: "acme/demo", sourceBranch: "development",
+    repositoryId: state.repository.id, repositoryFullName: "acme/demo", sourceBranch: "development", profileVersion: 5,
     desiredState: "provisioned", observedState: "provisioned", activeReleaseId: null,
-    resources: { cpuMilli: 1000, memoryMiB: 1792, pids: 256, diskMiB: 20480 },
+    resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 },
   });
   expect(result.environment.databasePath).toBe(path.join(state.dataDir, "project-environments", state.repository.id, "database"));
   expect(state.repository.persistentEnvironmentPaths).toContain(result.environment.rootPath);
@@ -165,17 +177,17 @@ it("allows an explicit profile change only for an idle allowlisted acceptance re
       profileId: "laravel-php",
       profileVersion: 4,
     });
-    const resources = { cpuMilli: 750, memoryMiB: 1280, pids: 192, diskMiB: 12288 };
+    const resources = { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 };
     await expect(registerProjectEnvironment({
       repositoryId: state.repository.id,
       profileId: "project-dependency-acceptance",
-      profileVersion: 1,
+      profileVersion: 2,
     })).rejects.toThrow("different profile or resource reservation");
 
     const changed = await registerProjectEnvironment({
       repositoryId: state.repository.id,
       profileId: "project-dependency-acceptance",
-      profileVersion: 1,
+      profileVersion: 2,
       resources,
     });
     expect(changed).toMatchObject({
@@ -185,7 +197,7 @@ it("allows an explicit profile change only for an idle allowlisted acceptance re
       environment: {
         id: first.environment.id,
         profileId: "project-dependency-acceptance",
-        profileVersion: 1,
+        profileVersion: 2,
         enabledDependencies: ["mysql"],
         resources,
         workloadIds: [],
@@ -218,8 +230,8 @@ it("rejects an acceptance profile change while an application workload is regist
     await expect(registerProjectEnvironment({
       repositoryId: state.repository.id,
       profileId: "project-dependency-acceptance",
-      profileVersion: 1,
-      resources: { cpuMilli: 750, memoryMiB: 1280, pids: 192, diskMiB: 12288 },
+      profileVersion: 2,
+      resources: { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 },
     })).rejects.toThrow("different profile or resource reservation");
   } finally {
     state.repository = previousRepository;
@@ -267,16 +279,16 @@ it("reserves optional Redis only when explicitly enabled", async () => {
   const previousRepository = state.repository;
   state.repository = { id: "acme-redis-optional-1234567890", fullName: "acme/redis-optional", status: "cloned", persistentEnvironmentPaths: [] };
   try {
-    const mysqlOnly = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 4 });
+    const mysqlOnly = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 5 });
     expect(mysqlOnly.environment.enabledDependencies).toEqual(["mysql"]);
-    expect(mysqlOnly.environment.resources).toEqual({ cpuMilli: 1000, memoryMiB: 1792, pids: 256, diskMiB: 20480 });
+    expect(mysqlOnly.environment.resources).toEqual({ cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 });
   } finally { state.repository = previousRepository; }
   state.repository = { id: "acme-redis-enabled-1234567890", fullName: "acme/redis-enabled", status: "cloned", persistentEnvironmentPaths: [] };
   try {
-    const withRedis = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 4, enabledDependencies: ["mysql", "redis"] });
+    const withRedis = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 5, enabledDependencies: ["mysql", "redis"] });
     expect(withRedis.environment.enabledDependencies).toEqual(["mysql", "redis"]);
-    expect(withRedis.environment.resources).toEqual({ cpuMilli: 1200, memoryMiB: 2048, pids: 320, diskMiB: 21504 });
-    await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 4, enabledDependencies: ["redis"] })).rejects.toThrow("All required project dependencies must be enabled");
+    expect(withRedis.environment.resources).toEqual({ cpuMilli: 700, memoryMiB: 1280, pids: 192, diskMiB: 11264 });
+    await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 5, enabledDependencies: ["redis"] })).rejects.toThrow("All required project dependencies must be enabled");
   } finally { state.repository = previousRepository; }
 });
 
@@ -305,7 +317,7 @@ it("migrates pre-dependency schema-v1 environments without inventing dependency 
   const previousRepository = state.repository;
   state.repository = { id: "acme-legacy-app-only-123456789", fullName: "acme/legacy-app-only", status: "cloned", persistentEnvironmentPaths: [] };
   try {
-    const registered = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
+    const registered = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 1 });
     const registryPath = path.join(state.dataDir, "project-environments", "registry.json");
     const registry = JSON.parse(await fs.readFile(registryPath, "utf8"));
     const item = registry.environments.find((environment: { repositoryId: string }) => environment.repositoryId === state.repository.id);
@@ -328,11 +340,11 @@ it("migrates pre-dependency schema-v1 environments without inventing dependency 
 });
 
 it("validates repository identity, profile and bounded resource requests", async () => {
-  await expect(registerProjectEnvironment({ repositoryId: "../escape", profileId: "laravel-php" })).rejects.toThrow("Invalid repository ID");
+  await expect(registerProjectEnvironment({ repositoryId: "../escape", profileId: "laravel-php", profileVersion: 1 })).rejects.toThrow("Invalid repository ID");
   await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "../unsafe" })).rejects.toThrow("Invalid project environment profile ID");
   await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "unknown-profile" })).rejects.toThrow("Unknown project environment profile");
-  await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", resources: { cpuMilli: 5000 } })).rejects.toThrow("cpuMilli must be between");
-  await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", resources: { cpuMilli: 900, memoryMiB: 2048, pids: 320, diskMiB: 21504 } })).rejects.toThrow("cannot be lower than the aggregate profile requirement");
+  await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 1, resources: { cpuMilli: 5000 } })).rejects.toThrow("cpuMilli must be between");
+  await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 1, resources: { cpuMilli: 900, memoryMiB: 2048, pids: 320, diskMiB: 21504 } })).rejects.toThrow("cannot be lower than the aggregate profile requirement");
 });
 
 it("persists lifecycle observations and health without changing the source branch", async () => {
@@ -362,7 +374,7 @@ it("allows a bounded resource-plan retry after capacity admission fails", async 
     expect(retried.created).toBe(false);
     expect(retried.resourcesUpdated).toBe(true);
     expect(retried.environment.id).toBe(first.environment.id);
-    expect(retried.environment.resources).toEqual({ cpuMilli: 1000, memoryMiB: 1792, pids: 256, diskMiB: 20480 });
+    expect(retried.environment.resources).toEqual({ cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 });
     expect(retried.environment.lastError).toBeNull();
   } finally {
     state.repository = previousRepository;
@@ -440,21 +452,22 @@ it("provisions from an explicitly deployable digest and retries an interrupted c
     expect(interrupted).toMatchObject({ observedState: "error", workloadIds: [environment.id], workloadReleaseId: releaseId });
     const retried = await provisionProjectEnvironment(state.repository.id, runtime as never);
     expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [environment.id], workloadReleaseId: releaseId });
-    expect(runtime.pullImage).toHaveBeenCalledTimes(3);
+    expect(runtime.pullImage).toHaveBeenCalledTimes(2);
     expect(runtime.pullImage).toHaveBeenCalledWith("ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:" + "a".repeat(64));
+    expect(runtime.prepareSharedMysqlProject).toHaveBeenCalledTimes(2);
     expect(runtime.createProjectServiceWorkload).toHaveBeenCalledTimes(2);
     expect(runtime.createProjectServiceWorkload).toHaveBeenLastCalledWith(expect.objectContaining({
       workloadId: environment.id,
       environmentId: environment.id,
       profileId: environment.profileId,
       profileVersion: environment.profileVersion,
-      dependencies: [{ name: "mysql", workloadId: expect.any(String) }],
+      dependencies: [{ name: "mysql", serviceId: "shared-mysql-v1", image: "dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1", resources: { cpuMilli: 0, memoryMiB: 0, pids: 0, diskMiB: 0 }, scope: "shared", credentialMode: "project-database-user", isolation: "shared-service-unix-socket", databaseQuotaMiB: 1536, maxConnections: 12 }],
       repositoryId: state.repository.id,
       releaseId,
       image: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:" + "a".repeat(64),
       resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 },
       reservationResources: environment.resources,
-      restartPolicy: "unless-stopped",
+      restartPolicy: "no",
       command: ["--nodaemonize"],
     }));
   } finally {
@@ -577,7 +590,7 @@ it("retains workload identity and reservation until interrupted start, stop and 
   };
   try {
     const { environment } = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
-    await updateProjectEnvironment({ repositoryId: state.repository.id, workloadReleaseId: "134e5321-b4d7-4d4f-be92-ce56a984adaa", workloadIds: [environment.id] });
+    await updateProjectEnvironment({ repositoryId: state.repository.id, workloadReleaseId: "134e5321-b4d7-4d4f-be92-ce56a984adaa", workloadIds: [environment.id], sharedMysqlDatabaseStatus: "ready" });
     await expect(startProjectEnvironment(state.repository.id, runtime as never)).rejects.toThrow("start interrupted");
     expect((await inspectProjectEnvironment(state.repository.id)).environment).toMatchObject({ desiredState: "running", observedState: "error", workloadIds: [environment.id] });
     await startProjectEnvironment(state.repository.id, runtime as never);
@@ -627,7 +640,7 @@ it("persists project-service start, stop and deprovision transitions around runt
   };
   try {
     const { environment } = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
-    await updateProjectEnvironment({ repositoryId: state.repository.id, workloadReleaseId: "134e5321-b4d7-4d4f-be92-ce56a984adaa", workloadIds: [environment.id] });
+    await updateProjectEnvironment({ repositoryId: state.repository.id, workloadReleaseId: "134e5321-b4d7-4d4f-be92-ce56a984adaa", workloadIds: [environment.id], sharedMysqlDatabaseStatus: "ready" });
     const started = await startProjectEnvironment(state.repository.id, runtime as never);
     expect(started.environment).toMatchObject({ desiredState: "running", observedState: "running", health: { status: "healthy", checks: ["php-fpm"] } });
     expect(runtime.startProjectServiceWorkload).toHaveBeenCalledWith(environment.id);
@@ -636,7 +649,11 @@ it("persists project-service start, stop and deprovision transitions around runt
     expect(runtime.stopProjectServiceWorkload).toHaveBeenCalledWith(environment.id);
     const removed = await deprovisionProjectEnvironment(state.repository.id, runtime as never);
     expect(removed.environment).toMatchObject({ desiredState: "deprovisioned", observedState: "deprovisioned", workloadIds: [], workloadReleaseId: null });
-    expect(runtime.removeProjectServiceWorkload).toHaveBeenCalledWith({ workloadId: environment.id, repositoryId: state.repository.id, releaseId: "134e5321-b4d7-4d4f-be92-ce56a984adaa" });
+    expect(runtime.removeProjectServiceWorkload).toHaveBeenCalledWith({ workloadId: environment.id, repositoryId: state.repository.id, releaseId: "134e5321-b4d7-4d4f-be92-ce56a984adaa", sharedMysqlEnabled: true });
+    expect(runtime.revokeSharedMysqlProjectDatabase).toHaveBeenCalledWith({ repositoryId: state.repository.id, environmentId: environment.id });
+    expect(runtime.stopSharedMysqlService).not.toHaveBeenCalled();
+    expect(runtime.revokeSharedMysqlProjectDatabase).toHaveBeenCalledWith({ repositoryId: state.repository.id, environmentId: environment.id });
+    expect(runtime.stopSharedMysqlService).not.toHaveBeenCalled();
     expect(runtime.releaseProjectResources).toHaveBeenCalledWith(state.repository.id);
   } finally {
     state.repository = previousRepository;
@@ -679,16 +696,20 @@ it("inspects selected dependencies even when application provisioning has not co
     const result = await registerProjectEnvironment({
       repositoryId: state.repository.id,
       profileId: "laravel-php",
-      profileVersion: 4,
+      profileVersion: 5,
       enabledDependencies: ["mysql", "redis"],
     });
     const inspected = await inspectProjectEnvironmentRuntime(state.repository.id, {
+      inspectSharedMysqlProjectDatabase: async () => ({ database: { status: "ready" } }),
+      inspectSharedMysqlService: async () => ({ workload: { status: "running" } }),
       inspectProjectDependencyWorkload: async (workloadId: string) => ({ workloadId, status: "stopped" }),
     } as unknown as Parameters<typeof inspectProjectEnvironmentRuntime>[1]);
     expect(inspected.workload).toBeNull();
     expect(inspected.dependencies).toHaveLength(2);
     expect(inspected.dependencies.map((item) => item.dependency)).toEqual(["mysql", "redis"]);
-    expect(inspected.dependencies[0]?.result).toMatchObject({ status: "stopped" });
+    expect(inspected.dependencies[0]?.result).toMatchObject({ database: { status: "ready" } });
+    expect(inspected.dependencies[1]?.result).toMatchObject({ status: "stopped" });
+    expect(inspected.sharedServices).toMatchObject({ mysql: { workload: { status: "running" } } });
     expect(result.environment.workloadIds).toEqual([]);
   } finally {
     state.repository = previousRepository;
@@ -721,4 +742,42 @@ it("creates and restores encrypted backups only for the registered project ident
       backupId: "234e5321-b4d7-4d4f-be92-ce56a984adaa", confirm: true,
     }));
   } finally { state.repository = previousRepository; }
+});
+
+
+it("retires an environment without reacquiring its held repository lock", async () => {
+  const previousRepository = state.repository;
+  const repositoryId = "acme-retirement-lock-a1b2c3d4e5";
+  state.repository = {
+    id: repositoryId,
+    fullName: "acme/retirement-lock",
+    status: "cloned",
+    persistentEnvironmentPaths: [],
+  };
+  try {
+    const registered = await registerProjectEnvironment({
+      repositoryId,
+      profileId: "laravel-php",
+      enabledDependencies: ["mysql"],
+    });
+    await updateProjectEnvironment({
+      repositoryId,
+      desiredState: "deprovisioned",
+      observedState: "deprovisioned",
+      sharedMysqlDatabaseStatus: "revoked",
+      reconciled: true,
+    });
+
+    const runtime = dependencyRuntimeMocks();
+    const result = await retireProjectEnvironment(repositoryId, runtime as never, true);
+
+    expect(runtime.cleanupProjectEnvironmentWorkloads).toHaveBeenCalledWith(repositoryId);
+
+    expect(result).toMatchObject({ retired: true, repositoryId, environmentId: registered.environment.id });
+    await expect(fs.stat(registered.environment.rootPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(state.repository.persistentEnvironmentPaths).not.toContain(registered.environment.rootPath);
+    expect((await listProjectEnvironments()).environments.some((environment) => environment.repositoryId === repositoryId)).toBe(false);
+  } finally {
+    state.repository = previousRepository;
+  }
 });

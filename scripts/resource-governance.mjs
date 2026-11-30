@@ -7,6 +7,7 @@ import { redactSensitiveText } from './secret-redaction.mjs';
 
 const ACTIVE_RESOURCE_STATES = new Set(['creating', 'created', 'starting', 'running', 'stopping', 'removing', 'error', 'unknown']);
 const PROJECT_WORKLOAD_TYPES = new Set(['project-service', 'project-dependency']);
+const SHARED_SERVICE_WORKLOAD_TYPES = new Set(['shared-service']);
 const CLEANUP_ELIGIBLE_STATES = new Set(['created', 'stopped', 'error']);
 const TERMINAL_EXECUTION_STATES = new Set(['completed', 'failed', 'cancelled', 'timed_out', 'interrupted']);
 
@@ -62,6 +63,13 @@ export function calculateResourceUsage(records = [], reservations = []) {
   for (const record of records) {
     if (record.status === 'removed') continue;
     const vector = resourceVector(record);
+    if (SHARED_SERVICE_WORKLOAD_TYPES.has(record.workloadType)) {
+      usage.diskMiB += vector.diskMiB;
+      usage.cpuMilli += vector.cpuMilli;
+      usage.memoryMiB += vector.memoryMiB;
+      usage.pids += vector.pids;
+      continue;
+    }
     usage.diskMiB += vector.diskMiB;
     const repo = usage.byRepository[record.repositoryId] ??= { cpuMilli: 0, memoryMiB: 0, pids: 0, diskMiB: 0, activeTasks: 0 };
     repo.diskMiB += vector.diskMiB;
@@ -160,10 +168,10 @@ export function evaluateResourceRequest({ records = [], reservations = [], reque
   if (usage.pids + charged.pids > budget.globalPids) reasons.push('SANDBOX_CAPACITY_EXCEEDED: global PID reservation budget would be exceeded');
   if (usage.diskMiB + charged.diskMiB > budget.globalDiskMiB) reasons.push('SANDBOX_CAPACITY_EXCEEDED: global disk reservation budget would be exceeded');
   if (requested.workloadType === 'task' && usage.activeTasks >= budget.maxActiveTasks) reasons.push('SANDBOX_CAPACITY_EXCEEDED: maximum active task sandbox count reached');
-  if (repository.cpuMilli + charged.cpuMilli > budget.perRepositoryCpuMilli) reasons.push('SANDBOX_CAPACITY_EXCEEDED: repository CPU reservation budget would be exceeded');
-  if (repository.memoryMiB + charged.memoryMiB > budget.perRepositoryMemoryMiB) reasons.push('SANDBOX_CAPACITY_EXCEEDED: repository memory reservation budget would be exceeded');
-  if (repository.pids + charged.pids > budget.perRepositoryPids) reasons.push('SANDBOX_CAPACITY_EXCEEDED: repository PID reservation budget would be exceeded');
-  if (repository.diskMiB + charged.diskMiB > (budget.perRepositoryDiskMiB ?? Number.MAX_SAFE_INTEGER)) reasons.push('SANDBOX_CAPACITY_EXCEEDED: repository disk reservation budget would be exceeded');
+  if (!SHARED_SERVICE_WORKLOAD_TYPES.has(requested.workloadType) && repository.cpuMilli + charged.cpuMilli > budget.perRepositoryCpuMilli) reasons.push('SANDBOX_CAPACITY_EXCEEDED: repository CPU reservation budget would be exceeded');
+  if (!SHARED_SERVICE_WORKLOAD_TYPES.has(requested.workloadType) && repository.memoryMiB + charged.memoryMiB > budget.perRepositoryMemoryMiB) reasons.push('SANDBOX_CAPACITY_EXCEEDED: repository memory reservation budget would be exceeded');
+  if (!SHARED_SERVICE_WORKLOAD_TYPES.has(requested.workloadType) && repository.pids + charged.pids > budget.perRepositoryPids) reasons.push('SANDBOX_CAPACITY_EXCEEDED: repository PID reservation budget would be exceeded');
+  if (!SHARED_SERVICE_WORKLOAD_TYPES.has(requested.workloadType) && repository.diskMiB + charged.diskMiB > (budget.perRepositoryDiskMiB ?? Number.MAX_SAFE_INTEGER)) reasons.push('SANDBOX_CAPACITY_EXCEEDED: repository disk reservation budget would be exceeded');
   if (requested.workloadType === 'task' && requested.worktreeId && records.some((record) => record.workloadType === 'task' && record.worktreeId === requested.worktreeId && record.status !== 'removed')) {
     reasons.push('SANDBOX_BUSY: a task sandbox is already registered for this worktree');
   }

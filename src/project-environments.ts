@@ -3,7 +3,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { config } from "./config.js";
 import { getManagedRepository, updateRepository, withRepositoryLock } from "./repositories.js";
-import { assertServiceProfileDeployable, assertServiceProfileRepositoryAllowed, getServiceProfile, serviceProfileReservationResources } from "./service-profiles.js";
+import { assertServiceProfileDeployable, assertServiceProfileRepositoryAllowed, getLatestServiceProfileVersion, getServiceProfile, serviceProfileReservationResources } from "./service-profiles.js";
 import type { SandboxRuntimeAdapter } from "./sandbox-runtime.js";
 import { formatSandboxRuntimeError } from "./sandbox-runtime.js";
 
@@ -46,6 +46,7 @@ export type ProjectEnvironment = {
   candidateReleaseId: string | null;
   workloadReleaseId: string | null;
   workloadIds: string[];
+  sharedMysqlDatabaseStatus?: 'provisioning' | 'ready' | 'revoked' | 'retired';
   resources: { cpuMilli: number; memoryMiB: number; pids: number; diskMiB: number };
   health: { status: "unknown" | "healthy" | "unhealthy"; checkedAt: string | null; checks: string[] };
   createdAt: string;
@@ -98,10 +99,11 @@ function inferLegacyEnabledDependencies(
   profile: ReturnType<typeof getServiceProfile>,
   resources: ProjectEnvironment["resources"],
 ): Array<"mysql" | "redis"> {
-  const names = profile.dependencies.map((dependency) => dependency.name);
+  const requiredNames = profile.dependencies.filter((dependency) => dependency.required).map((dependency) => dependency.name);
+  const optionalNames = profile.dependencies.filter((dependency) => !dependency.required).map((dependency) => dependency.name);
   const matches: Array<Array<"mysql" | "redis">> = [];
-  for (let mask = 0; mask < 2 ** names.length; mask += 1) {
-    const selected = names.filter((_, index) => (mask & (1 << index)) !== 0) as Array<"mysql" | "redis">;
+  for (let mask = 0; mask < 2 ** optionalNames.length; mask += 1) {
+    const selected = [...requiredNames, ...optionalNames.filter((_, index) => (mask & (1 << index)) !== 0)] as Array<"mysql" | "redis">;
     const required = serviceProfileReservationResources(profile, selected);
     if (["cpuMilli", "memoryMiB", "pids", "diskMiB"].every((key) => resources[key as keyof typeof resources] === required[key as keyof typeof required])) matches.push(selected);
   }
@@ -233,7 +235,7 @@ export async function registerProjectEnvironment(input: {
   resources?: Partial<ProjectEnvironment["resources"]>;
 }) {
   assertRepositoryId(input.repositoryId);
-  const profileVersion = input.profileVersion ?? 1;
+  const profileVersion = input.profileVersion ?? getLatestServiceProfileVersion(input.profileId);
   assertProfile(input.profileId, profileVersion);
   const profile = getServiceProfile(input.profileId, profileVersion);
   const repository = await getManagedRepository(input.repositoryId);
@@ -344,6 +346,7 @@ async function updateEnvironmentRecord(input: {
   candidateReleaseId?: string | null;
   workloadReleaseId?: string | null;
   workloadIds?: string[];
+  sharedMysqlDatabaseStatus?: 'provisioning' | 'ready' | 'revoked' | 'retired';
   health?: ProjectEnvironment["health"];
   lastError?: string | null;
   reconciled?: boolean;
@@ -367,6 +370,7 @@ async function updateEnvironmentRecord(input: {
     if (input.candidateReleaseId !== undefined) environment.candidateReleaseId = input.candidateReleaseId;
     if (input.workloadReleaseId !== undefined) environment.workloadReleaseId = input.workloadReleaseId;
     if (input.workloadIds !== undefined) environment.workloadIds = [...new Set(input.workloadIds)];
+    if (input.sharedMysqlDatabaseStatus !== undefined) environment.sharedMysqlDatabaseStatus = input.sharedMysqlDatabaseStatus;
     if (input.health !== undefined) environment.health = input.health;
     if (input.lastError !== undefined) environment.lastError = input.lastError;
     if (input.reconciled) environment.lastReconciledAt = new Date().toISOString();
@@ -466,6 +470,7 @@ export async function updateProjectEnvironment(input: {
   candidateReleaseId?: string | null;
   workloadReleaseId?: string | null;
   workloadIds?: string[];
+  sharedMysqlDatabaseStatus?: NonNullable<ProjectEnvironment["sharedMysqlDatabaseStatus"]>;
   health?: ProjectEnvironment["health"];
   lastError?: string | null;
   reconciled?: boolean;
@@ -487,8 +492,6 @@ export async function provisionProjectEnvironment(repositoryId: string, runtime:
     const profile = getServiceProfile(environment.profileId, environment.profileVersion);
     assertServiceProfileRepositoryAllowed(profile, repositoryId);
     assertServiceProfileDeployable(profile);
-    // Legacy records remain inspectable, but cannot bypass required dependencies
-    // if a formerly definition-only profile later becomes deployable.
     normalizeEnabledDependencies(profile, environment.enabledDependencies);
     if (!profile.runtime.imageDigest) throw new Error("Project service profile has no approved immutable image reference");
     const releaseId = environment.candidateReleaseId ?? environment.activeReleaseId;
@@ -510,15 +513,42 @@ export async function provisionProjectEnvironment(repositoryId: string, runtime:
     try {
       await runtime.pullImage(profile.runtime.imageDigest);
       const enabledDependencies = profile.dependencies.filter((dependency) => environment.enabledDependencies.includes(dependency.name) && Boolean(dependency.imageDigest));
-      await runtime.prepareProjectDependencySecrets({
-        repositoryId, environmentId: environment.id,
-        mysqlEnabled: enabledDependencies.some((dependency) => dependency.name === "mysql"),
-        redisEnabled: enabledDependencies.some((dependency) => dependency.name === "redis"),
-      });
+      const sharedMysql = enabledDependencies.find((dependency) => dependency.name === "mysql" && dependency.scope === "shared");
+      const projectDependencies = enabledDependencies.filter((dependency) => dependency.scope !== "shared");
+      let sharedDatabase: Record<string, unknown> | null = null;
+      if (sharedMysql) {
+        await updateEnvironmentRecord({ repositoryId, sharedMysqlDatabaseStatus: "provisioning" });
+        const prepared = await runtime.prepareSharedMysqlProject({
+          repositoryId, environmentId: environment.id,
+          redisEnabled: projectDependencies.some((dependency) => dependency.name === "redis"),
+        });
+        sharedDatabase = prepared.database as Record<string, unknown>;
+        if (!sharedDatabase || sharedDatabase.status !== "ready") throw new Error("Shared MySQL project database provisioning did not return a ready database record");
+        await updateEnvironmentRecord({ repositoryId, sharedMysqlDatabaseStatus: "ready" });
+      } else {
+        await runtime.prepareProjectDependencySecrets({
+          repositoryId, environmentId: environment.id,
+          mysqlEnabled: enabledDependencies.some((dependency) => dependency.name === "mysql"),
+          redisEnabled: enabledDependencies.some((dependency) => dependency.name === "redis"),
+        });
+      }
       await updateEnvironmentRecord({ repositoryId, observedState: "provisioning", workloadReleaseId: releaseId, workloadIds: [workloadId], lastError: null });
       const result = await runtime.createProjectServiceWorkload({
         workloadId, environmentId: environment.id, profileId: environment.profileId, profileVersion: environment.profileVersion,
-        dependencies: enabledDependencies.map((dependency) => ({ name: dependency.name, workloadId: dependencyWorkloadId(environment.id, dependency.name) })),
+        dependencies: enabledDependencies.map((dependency) => ({
+          name: dependency.name,
+          ...(dependency.scope === "shared"
+            ? { serviceId: "shared-mysql-v1" }
+            : { workloadId: dependencyWorkloadId(environment.id, dependency.name) }),
+          image: dependency.imageDigest!,
+          resources: dependency.resources,
+          scope: dependency.scope!,
+          credentialMode: dependency.credentialMode,
+          isolation: dependency.isolation,
+          ...(dependency.restartPolicy ? { restartPolicy: dependency.restartPolicy } : {}),
+          ...(dependency.databaseQuotaMiB !== undefined ? { databaseQuotaMiB: dependency.databaseQuotaMiB } : {}),
+          ...(dependency.maxConnections !== undefined ? { maxConnections: dependency.maxConnections } : {}),
+        })),
         repositoryId, releaseId, image: profile.runtime.imageDigest,
         resources: profile.resources,
         reservationResources: environment.resources,
@@ -526,7 +556,8 @@ export async function provisionProjectEnvironment(repositoryId: string, runtime:
         command: profile.processes.web.command[0] === "php-fpm" ? profile.processes.web.command.slice(1) : profile.processes.web.command,
       });
       const dependencyWorkloads = [] as Array<{ dependency: "mysql" | "redis"; workload: unknown }>;
-      for (const dependency of enabledDependencies) {
+      if (sharedDatabase) dependencyWorkloads.push({ dependency: "mysql", workload: sharedDatabase });
+      for (const dependency of projectDependencies) {
         if (!dependency.imageDigest) throw new Error(`Project dependency '${dependency.name}' has no approved immutable image digest`);
         await runtime.pullImage(dependency.imageDigest);
         const dependencyResult = await runtime.createProjectDependencyWorkload({
@@ -585,7 +616,8 @@ export async function stopProjectEnvironment(repositoryId: string, runtime: Sand
       const profile = getServiceProfile(environment.profileId, environment.profileVersion);
       const dependencies = [] as Array<{ dependency: "mysql" | "redis"; result: unknown }>;
       for (const dependency of ["redis", "mysql"] as const) {
-        if (!environment.enabledDependencies.includes(dependency) || !profile.dependencies.some((item) => item.name === dependency && item.imageDigest)) continue;
+        const definition = profile.dependencies.find((item) => item.name === dependency);
+        if (!environment.enabledDependencies.includes(dependency) || !definition?.imageDigest || definition.scope === "shared") continue;
         dependencies.push({ dependency, result: await runtime.stopProjectDependencyWorkload(dependencyWorkloadId(environment.id, dependency)) });
       }
       await updateEnvironmentRecord({ repositoryId, observedState: "stopped", reconciled: true });
@@ -604,17 +636,29 @@ export async function deprovisionProjectEnvironment(repositoryId: string, runtim
     const workloadId = environment.workloadIds[0] ?? environment.id;
     await updateEnvironmentRecord({ repositoryId, desiredState: "deprovisioned", observedState: "deprovisioning", lastError: null });
     try {
+      const profile = getServiceProfile(environment.profileId, environment.profileVersion);
       if (environment.workloadIds.length > 0) {
         if (!environment.workloadReleaseId) throw new Error("Cannot deprovision a workload without its persisted release identity");
-        await runtime.removeProjectServiceWorkload({ workloadId, repositoryId, releaseId: environment.workloadReleaseId });
+        await runtime.removeProjectServiceWorkload({
+          workloadId, repositoryId, releaseId: environment.workloadReleaseId,
+          sharedMysqlEnabled: environment.enabledDependencies.includes("mysql") && profile.dependencies.some((dependency) => dependency.name === "mysql" && dependency.scope === "shared"),
+        });
       }
-      const profile = getServiceProfile(environment.profileId, environment.profileVersion);
       const removedDependencies = [] as Array<{ dependency: "mysql" | "redis"; result: unknown }>;
       for (const dependency of ["redis", "mysql"] as const) {
-        if (!environment.enabledDependencies.includes(dependency) || !profile.dependencies.some((item) => item.name === dependency && item.imageDigest)) continue;
-        removedDependencies.push({ dependency, result: await runtime.removeProjectDependencyWorkload({
-          workloadId: dependencyWorkloadId(environment.id, dependency), repositoryId, dependency,
-        }) });
+        const definition = profile.dependencies.find((item) => item.name === dependency);
+        if (!environment.enabledDependencies.includes(dependency) || !definition?.imageDigest) continue;
+        if (definition.scope === "shared") {
+          if (environment.sharedMysqlDatabaseStatus === "ready" || environment.sharedMysqlDatabaseStatus === "provisioning") {
+            const result = await runtime.revokeSharedMysqlProjectDatabase({ repositoryId, environmentId: environment.id });
+            removedDependencies.push({ dependency, result });
+            await updateEnvironmentRecord({ repositoryId, sharedMysqlDatabaseStatus: "revoked" });
+          }
+        } else {
+          removedDependencies.push({ dependency, result: await runtime.removeProjectDependencyWorkload({
+            workloadId: dependencyWorkloadId(environment.id, dependency), repositoryId, dependency,
+          }) });
+        }
       }
       await runtime.releaseProjectResources(repositoryId);
       await updateEnvironmentRecord({ repositoryId, observedState: "deprovisioned", workloadIds: [], workloadReleaseId: null, reconciled: true, lastError: null });
@@ -629,13 +673,22 @@ export async function deprovisionProjectEnvironment(repositoryId: string, runtim
 export async function retireProjectEnvironment(repositoryId: string, runtime: SandboxRuntimeAdapter, confirm: boolean) {
   if (!confirm) throw new Error("Retiring a project environment requires confirm=true because it permanently deletes releases, database, storage, backups and generated credentials");
   assertRepositoryId(repositoryId);
-  return withRepositoryLock(repositoryId, async () => {
+  const retirement = await withRepositoryLock(repositoryId, async () => {
     const { environment } = await inspectProjectEnvironment(repositoryId);
     if (environment.desiredState !== "deprovisioned" || environment.observedState !== "deprovisioned"
       || environment.workloadIds.length > 0 || environment.workloadReleaseId !== null || environment.lastError !== null) {
       throw new Error("Project environment must be successfully deprovisioned before it can be retired");
     }
-    await runtime.releaseProjectResources(repositoryId);
+    const profile = getServiceProfile(environment.profileId, environment.profileVersion);
+    // Runtime workload records can outlive the environment registry after a
+    // previous deprovision. Unstage their mounts while the approved root still
+    // exists; the runtime adapter refuses to clean non-removed workloads.
+    await runtime.cleanupProjectEnvironmentWorkloads(repositoryId);
+    if (environment.sharedMysqlDatabaseStatus === "revoked"
+      && environment.enabledDependencies.includes("mysql")
+      && profile.dependencies.some((dependency) => dependency.name === "mysql" && dependency.scope === "shared")) {
+      await runtime.retireSharedMysqlProjectDatabase({ repositoryId, environmentId: environment.id, confirm: true });
+    }
     const expectedRoot = environmentPath(repositoryId);
     const rootStat = await fs.lstat(expectedRoot).catch((error) => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
@@ -645,21 +698,27 @@ export async function retireProjectEnvironment(repositoryId: string, runtime: Sa
       throw new Error("Project environment root is not a canonical directory; refusing retirement");
     }
     if (rootStat) await fs.rm(expectedRoot, { recursive: true, force: true });
+    await runtime.releaseProjectResources(repositoryId);
 
-    const repository = await getManagedRepository(repositoryId);
-    const persistentEnvironmentPaths = repository.persistentEnvironmentPaths.filter((item) => path.resolve(item) !== expectedRoot);
-    await updateRepository({ id: repository.id, persistentEnvironmentPaths });
-    await withLock("registry", async () => {
-      const registry = await readRegistry();
-      const current = registry.environments.find((item) => item.repositoryId === repositoryId);
-      if (!current || current.id !== environment.id || current.desiredState !== "deprovisioned" || current.workloadIds.length > 0) {
-        throw new Error("Project environment changed during retirement; operator review required");
-      }
-      registry.environments = registry.environments.filter((item) => item.repositoryId !== repositoryId);
-      await writeRegistry(registry);
-    });
-    return { retired: true, repositoryId, environmentId: environment.id, deletedPath: expectedRoot };
+    return { environment, expectedRoot };
   });
+
+  // updateRepository acquires the same per-repository lock. Run it only after
+  // releasing the retirement lock to avoid a non-reentrant nested-lock timeout.
+  const repository = await getManagedRepository(repositoryId);
+  const persistentEnvironmentPaths = repository.persistentEnvironmentPaths.filter((item) => path.resolve(item) !== retirement.expectedRoot);
+  await updateRepository({ id: repository.id, persistentEnvironmentPaths });
+
+  await withRepositoryLock(repositoryId, async () => withLock("registry", async () => {
+    const registry = await readRegistry();
+    const current = registry.environments.find((item) => item.repositoryId === repositoryId);
+    if (!current || current.id !== retirement.environment.id || current.desiredState !== "deprovisioned" || current.workloadIds.length > 0) {
+      throw new Error("Project environment changed during retirement; operator review required");
+    }
+    registry.environments = registry.environments.filter((item) => item.repositoryId !== repositoryId);
+    await writeRegistry(registry);
+  }));
+  return { retired: true, repositoryId, environmentId: retirement.environment.id, deletedPath: retirement.expectedRoot };
 }
 
 export async function inspectProjectEnvironmentRuntime(repositoryId: string, runtime: SandboxRuntimeAdapter) {
@@ -669,22 +728,30 @@ export async function inspectProjectEnvironmentRuntime(repositoryId: string, run
   const dependencies = [] as Array<{ dependency: "mysql" | "redis"; result: unknown }>;
   for (const dependency of profile.dependencies.filter((item) => environment.enabledDependencies.includes(item.name) && Boolean(item.imageDigest))) {
     try {
-      dependencies.push({ dependency: dependency.name, result: await runtime.inspectProjectDependencyWorkload(dependencyWorkloadId(environment.id, dependency.name)) });
+      const result = dependency.scope === "shared"
+        ? await runtime.inspectSharedMysqlProjectDatabase({ repositoryId, environmentId: environment.id })
+        : await runtime.inspectProjectDependencyWorkload(dependencyWorkloadId(environment.id, dependency.name));
+      dependencies.push({ dependency: dependency.name, result });
     } catch (error) {
       dependencies.push({ dependency: dependency.name, result: { error: formatSandboxRuntimeError(error).error.message } });
     }
   }
+  let sharedServices: Record<string, unknown> = {};
+  if (profile.dependencies.some((dependency) => dependency.name === "mysql" && dependency.scope === "shared")) {
+    try { sharedServices.mysql = await runtime.inspectSharedMysqlService(); }
+    catch (error) { sharedServices.mysql = { error: formatSandboxRuntimeError(error).error.message }; }
+  }
   const workloadId = environment.workloadIds[0];
-  if (!workloadId) return { environment, workload: null, runtime: null, dependencies };
+  if (!workloadId) return { environment, workload: null, runtime: null, dependencies, sharedServices };
   try {
     const result = await runtime.inspectProjectServiceWorkload(workloadId);
     if (result.health) {
       const updated = await updateEnvironmentRecord({ repositoryId, health: result.health });
-      return { environment: updated.environment, ...result, dependencies };
+      return { environment: updated.environment, ...result, dependencies, sharedServices };
     }
-    return { environment, ...result, dependencies };
+    return { environment, ...result, dependencies, sharedServices };
   } catch (error) {
-    return { environment, workload: null, runtime: null, workloadError: formatSandboxRuntimeError(error).error.message, dependencies };
+    return { environment, workload: null, runtime: null, workloadError: formatSandboxRuntimeError(error).error.message, dependencies, sharedServices };
   }
 }
 

@@ -31,7 +31,7 @@ Install from the checked-out repository as root:
 
 The installer copies the runtime agent, executions.mjs and resource-governance.mjs modules to /usr/local/libexec/vps-mcp/, installs the systemd socket and service, creates /etc/vps-sandbox/runtime.env if absent, and enables the socket. It preserves an existing runtime environment file. It does not modify vps-mcp.service, the diagnostic broker, Caddy, production services or application repositories.
 
-The default environment file leaves VPS_SANDBOX_ALLOWED_WORKSPACE_ROOTS and VPS_SANDBOX_ALLOWED_IMAGES empty. Do not populate it until the workspace root is provisioned and the vps-sandbox access boundary has been verified. The runtime agent uses Podman’s cgroupfs manager with the fixed cgroup parent `/system.slice/vps-sandbox-runtime.service`; the service unit delegates CPU, memory and PID controllers. Keep this parent fixed so limits remain enforced inside the runtime service boundary.
+The default environment file leaves VPS_SANDBOX_ALLOWED_WORKSPACE_ROOTS and VPS_SANDBOX_ALLOWED_IMAGES empty. Do not populate it until the workspace root is provisioned and the vps-sandbox access boundary has been verified. The runtime agent uses Podman’s systemd cgroup manager with the fixed `vps.slice` parent, which is a direct child of the dedicated user manager as required by Podman’s rootless systemd cgroup path builder. The installer applies aggregate CPU, memory and PID ceilings to `vps.slice`. The legacy nested `vps-sandbox-workloads.slice` retains its limits for existing containers and remains below the aggregate parent. Keep this parent fixed; do not use the public MCP service cgroup or generic `user.slice`.
 
 ## Verify service readiness
 

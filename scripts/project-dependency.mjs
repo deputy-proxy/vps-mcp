@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { projectPodName, buildProjectPodMemberArgs } from './project-pod.mjs';
+import { SHARED_MYSQL_SERVICE } from './shared-project-services.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REPOSITORY_ID = /^[a-z0-9][a-z0-9._-]{1,199}$/i;
@@ -10,7 +11,7 @@ export const APPROVED_PROJECT_SERVICE_IMAGES = Object.freeze([
 ]);
 export const PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE = Object.freeze({
   profileId: "project-dependency-acceptance",
-  profileVersion: 1,
+  profileVersion: 2,
   repositoryIds: Object.freeze([
     "deputy-proxy-vps-mcp-isolation-a-947747feeb",
     "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
@@ -44,6 +45,9 @@ export const DEPENDENCIES = Object.freeze({
   mysql: { target: '/var/lib/mysql', secretFiles: ['mysql-root-password', 'mysql-root.cnf'], hostSecretFiles: ['initialize.sql'], command: ['mysqld'], port: 3306 },
   redis: { target: '/data', secretFiles: ['redis-users.acl', 'redis.conf'], hostSecretFiles: ['redis-app-password'], command: ['redis-server', '/run/secrets/redis.conf'], port: 6379 },
 });
+export const PROJECT_DEPENDENCY_RESOURCES = Object.freeze({
+  redis: Object.freeze({ cpuMilli: 200, memoryMiB: 256, pids: 64, diskMiB: 1024 }),
+});
 
 function assert(condition, message) { if (!condition) throw new Error(message); }
 function validateResources(resources) {
@@ -61,6 +65,12 @@ export function projectDependencyWorkloadId(environmentId, dependency) {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
+export function assertProjectDependencyContainerCreationAllowed(dependency) {
+  if (dependency === 'mysql') throw new Error('Per-project MySQL dependency containers are deprecated; use the centrally managed shared MySQL service');
+  assert(dependency === 'redis', 'Unsupported project dependency container');
+  return true;
+}
+
 export function validateProjectDependencyDeclaration(parent, request) {
   assert(parent?.workloadType === 'project-service' && parent.id === request.environmentId
     && parent.environmentId === request.environmentId && parent.repositoryId === request.repositoryId
@@ -68,10 +78,17 @@ export function validateProjectDependencyDeclaration(parent, request) {
   assert(Array.isArray(parent.dependencies), 'Project-service record is missing its dependency manifest');
   const declared = parent.dependencies.find((item) => item.name === request.dependency);
   assert(declared && declared.image === request.image, 'Project dependency image is not declared by the registered service profile');
-  for (const key of ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB']) {
-    assert(declared.resources?.[key] === request.resources?.[key], `Project dependency ${key} does not match the registered service profile`);
-    assert(parent.reservationResources?.[key] === request.reservationResources?.[key], `Project dependency aggregate ${key} does not match the registered service profile`);
+  if (request.dependency === 'mysql') {
+    assert(declared.scope === 'shared' && declared.serviceId === SHARED_MYSQL_SERVICE.id && declared.workloadId === undefined
+      && declared.credentialMode === 'project-database-user' && declared.isolation === 'shared-service-unix-socket',
+    'MySQL must reference the centrally managed shared service, not a per-project dependency workload');
+    for (const key of ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB']) assert(declared.resources?.[key] === 0 && request.resources?.[key] === 0,
+      `Shared MySQL ${key} must not be charged to an individual project`);
+  } else {
+    assert(request.dependency === 'redis' && declared.scope === 'project', 'Only project-scoped Redis may use dependency containers');
+    for (const key of ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB']) assert(declared.resources?.[key] === request.resources?.[key], `Project dependency ${key} does not match the registered service profile`);
   }
+  for (const key of ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB']) assert(parent.reservationResources?.[key] === request.reservationResources?.[key], `Project dependency aggregate ${key} does not match the registered service profile`);
   return true;
 }
 
@@ -95,6 +112,7 @@ export function buildProjectDependencyCreateArgs(input) {
   assert(REPOSITORY_ID.test(repositoryId), 'Invalid project dependency repository identity');
   assert(UUID.test(environmentId), 'Invalid project dependency environment identity');
   assert(Object.hasOwn(DEPENDENCIES, dependency), 'Unsupported project dependency');
+  assertProjectDependencyContainerCreationAllowed(dependency);
   assert(IMAGE.test(image), 'Dependency image must be pinned by an immutable sha256 digest');
   validateResources(resources);
   validateResources(reservationResources);
@@ -116,12 +134,11 @@ export function buildProjectDependencyCreateArgs(input) {
     '--restart', restartPolicy,
     ...buildProjectPodMemberArgs(input.podName),
     '--http-proxy=false', '--read-only', '--cap-drop=ALL',
-    '--userns=keep-id:uid=65532,gid=65532',
     '--security-opt=no-new-privileges', '--security-opt=seccomp=/usr/share/containers/seccomp.json',
     '--pids-limit', String(resources.pids), '--memory', `${resources.memoryMiB}m`, `--memory-swap=${resources.memoryMiB}m`,
     '--cpus', String(resources.cpuMilli / 1000), '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
-    ...(dependency === 'mysql' ? ['--tmpfs', '/run/mysqld:rw,nosuid,nodev,size=16m,uid=65532,gid=65532,mode=0700'] : []),
-    ...(dependency === 'mysql' ? ['--mount', `type=bind,src=${mounts.data},dst=${spec.target},rw,nosuid,nodev`] : ['--tmpfs', '/data:rw,nosuid,nodev,size=64m,uid=65532,gid=65532,mode=0700']),
+    ...(dependency === 'mysql' ? ['--tmpfs', '/run/mysqld:rw,nosuid,nodev,noexec,size=16m,mode=1777'] : []),
+    ...(dependency === 'mysql' ? ['--mount', `type=bind,src=${mounts.data},dst=${spec.target},rw,nosuid,nodev`] : ['--tmpfs', '/data:rw,nosuid,nodev,noexec,size=64m,mode=1777']),
     ...(DEPENDENCIES[dependency].secretFiles.flatMap((file) => [
       '--mount', `type=bind,src=${path.join(mounts.secrets, file)},dst=/run/secrets/${file},ro,nosuid,nodev`,
     ])),
@@ -130,6 +147,14 @@ export function buildProjectDependencyCreateArgs(input) {
     ...(input.command ?? spec.command),
   ];
   return args;
+}
+
+export function projectDependencyInspectionExpectation(record, runtimeId, pod) {
+  return {
+    runtimeId, workloadId: record.id, repositoryId: record.repositoryId, environmentId: record.environmentId,
+    dependency: record.dependency, image: record.image,
+    podId: pod.id, infraContainerId: pod.infraContainerId, mounts: record.dependencyMounts,
+  };
 }
 
 export function validateProjectDependencyInspection(value, expected) {
@@ -149,7 +174,15 @@ export function validateProjectDependencyInspection(value, expected) {
   assert(item.HostConfig?.RestartPolicy?.Name === 'no', 'Project dependency restart policy must be no; ordered runtime recovery owns startup');
   assert(item.HostConfig?.NetworkMode !== 'host' && !(item.HostConfig?.PortBindings && Object.values(item.HostConfig.PortBindings).some((ports) => Array.isArray(ports) && ports.length)), 'Dependency must not use host networking or publish ports');
   assert(item.HostConfig?.SecurityOpt?.includes('no-new-privileges'), 'Dependency must enforce no-new-privileges');
-  assert(item.HostConfig?.CapDrop?.includes('ALL'), 'Dependency must drop all capabilities');
+  const capDrop = item.HostConfig?.CapDrop;
+  const createCommand = item.Config?.CreateCommand;
+  const createCommandDropsAll = Array.isArray(createCommand) && createCommand.some((argument, index) =>
+    argument === '--cap-drop=ALL' || (argument === '--cap-drop' && createCommand[index + 1] === 'ALL'));
+  const expandedCapabilityDropList = Array.isArray(capDrop) && capDrop.length > 0
+    && capDrop.every((capability) => /^CAP_[A-Z0-9_]+$/.test(capability));
+  const dropsAllCapabilities = Array.isArray(capDrop)
+    && (capDrop.includes('ALL') || (createCommandDropsAll && expandedCapabilityDropList));
+  assert(dropsAllCapabilities, 'Dependency must drop all capabilities');
   assert(expected.mounts?.data && expected.mounts?.secrets && Array.isArray(item.Mounts), 'Dependency inspection is missing its canonical mount contract');
   const secretFiles = expected.dependency === 'mysql' ? ['mysql-root-password', 'mysql-root.cnf'] : ['redis-users.acl', 'redis.conf'];
   const expectedMounts = [
@@ -167,7 +200,13 @@ export function validateProjectDependencyInspection(value, expected) {
   }
   const tmpfsDestinations = expected.dependency === 'mysql' ? ['/tmp', '/run/mysqld'] : ['/tmp', '/data'];
   for (const destination of tmpfsDestinations) {
-    assert(item.Mounts.some((mount) => mount.Type === 'tmpfs' && mount.Destination === destination && mount.RW === true),
+    const configuredTmpfs = item.HostConfig?.Tmpfs?.[destination];
+    const tmpfsOptions = typeof configuredTmpfs === 'string'
+      ? configuredTmpfs.split(',').map((option) => option.trim().toLowerCase())
+      : [];
+    const inspectedTmpfs = item.Mounts.some((mount) => mount.Type === 'tmpfs'
+      && mount.Destination === destination && mount.RW === true);
+    assert(inspectedTmpfs || (tmpfsOptions.includes('rw') && !tmpfsOptions.includes('ro')),
       `Dependency is missing its required writable tmpfs mount at ${destination}`);
   }
   return { workloadId: expected.workloadId, repositoryId: expected.repositoryId, dependency: expected.dependency, runtimeId: item.Id, podId: item.Pod, state: item.State?.Status ?? 'unknown' };

@@ -27,30 +27,32 @@ function assertCaller() {
 function cgroupChecks() {
   return [
     'set -eu',
-    'UNIT="${VPS_SANDBOXCTL_UNIT:?missing transient unit identity}"',
-    'case "$UNIT" in vps-sandboxctl-*) ;; *) echo "Invalid transient unit identity" >&2; exit 1 ;; esac',
-    'EXPECTED_INVOCATION=$(systemctl show "$UNIT" --property=InvocationID --value)',
-    'test -n "$INVOCATION_ID" && test "$INVOCATION_ID" = "$EXPECTED_INVOCATION"',
-    'CGROUP=$(systemctl show "$UNIT" --property=ControlGroup --value)',
-    'case "$CGROUP" in /system.slice/vps-sandboxctl-*.service) ;; *) echo "Transient unit is outside the expected system.slice boundary: $CGROUP" >&2; exit 1 ;; esac',
-    'MOUNT_ROOT=/sys/fs/cgroup',
-    'DELEGATED_CGROUP="$MOUNT_ROOT$CGROUP"',
-    'echo "Delegated system-service cgroup: $CGROUP (mount root: $MOUNT_ROOT)"',
-    'test -d "$DELEGATED_CGROUP"',
-    'test -w "$DELEGATED_CGROUP/cgroup.subtree_control"',
-    'test -w "$DELEGATED_CGROUP/cgroup.procs"',
-    'INIT_CGROUP="$DELEGATED_CGROUP/init.scope"',
-    'test -d "$INIT_CGROUP"',
-    'CURRENT_CGROUP=',
-    'while IFS=: read -r HIERARCHY CONTROLLERS CGROUP_PATH; do if [ "$HIERARCHY" = "0" ]; then CURRENT_CGROUP="$CGROUP_PATH"; break; fi; done < /proc/self/cgroup',
-    'test "$CURRENT_CGROUP" = "$CGROUP/init.scope" || { echo "Main process is not in delegated init subgroup: $CURRENT_CGROUP" >&2; exit 1; }',
-    'test -z "$(cat "$DELEGATED_CGROUP/cgroup.procs")" || { echo "Delegated parent cgroup unexpectedly contains processes" >&2; exit 1; }',
-    'for CONTROLLER in cpu memory pids; do echo "+$CONTROLLER" > "$DELEGATED_CGROUP/cgroup.subtree_control" || { echo "Failed to enable delegated controller: $CONTROLLER" >&2; exit 1; }; done',
-    'ENABLED_CONTROLLERS=$(cat "$DELEGATED_CGROUP/cgroup.subtree_control")',
-    'for CONTROLLER in cpu memory pids; do case " $ENABLED_CONTROLLERS " in *" $CONTROLLER "*) ;; *) echo "Controller not enabled in delegated subtree: $CONTROLLER" >&2; exit 1 ;; esac; done',
-    'export VPS_SANDBOXCTL_CGROUP="$CGROUP"',
-    'echo "Delegated controllers enabled: $ENABLED_CONTROLLERS"',
-    'echo "SYSTEM-SERVICE CGROUP DELEGATION CHECK PASSED"'
+    'UNIT=\"${VPS_SANDBOXCTL_UNIT:?missing transient unit identity}\"',
+    'case \"$UNIT\" in vps-sandboxctl-*) ;; *) echo \"Invalid transient unit identity\" >&2; exit 1 ;; esac',
+    'EXPECTED_INVOCATION=$(systemctl show \"$UNIT\" --property=InvocationID --value)',
+    'test -n \"$INVOCATION_ID\" && test \"$INVOCATION_ID\" = \"$EXPECTED_INVOCATION\"',
+    'CGROUP=$(systemctl show \"$UNIT\" --property=ControlGroup --value)',
+    'case \"$CGROUP\" in /system.slice/vps-sandboxctl-*.service) ;; *) echo \"Transient diagnostic unit is outside the expected boundary: $CGROUP\" >&2; exit 1 ;; esac',
+    'SANDBOX_UID=$(id -u vps-sandbox)',
+    'WORKLOAD_SLICE=vps.slice',
+    'WORKLOAD_CGROUP=$(systemctl --user show \"$WORKLOAD_SLICE\" --property=ControlGroup --value)',
+    'EXPECTED_WORKLOAD_CGROUP=\"/user.slice/user-${SANDBOX_UID}.slice/user@${SANDBOX_UID}.service/${WORKLOAD_SLICE}\"',
+    'test \"$WORKLOAD_CGROUP\" = \"$EXPECTED_WORKLOAD_CGROUP\" || { echo \"Workload slice is outside its dedicated user hierarchy: $WORKLOAD_CGROUP\" >&2; exit 1; }',
+    'WORKLOAD_PATH=\"/sys/fs/cgroup$WORKLOAD_CGROUP\"',
+    'test \"$(systemctl --user show \"$WORKLOAD_SLICE\" --property=ActiveState --value)\" = active',
+    'for CONTROLLER in cpu memory pids; do case \" $(cat \"$WORKLOAD_PATH/cgroup.controllers\") \" in *\" $CONTROLLER \"*) ;; *) echo \"Missing workload controller: $CONTROLLER\" >&2; exit 1 ;; esac; done',
+    'PARENT=$(dirname \"$WORKLOAD_PATH\")',
+    'for CONTROLLER in cpu memory pids; do case \" $(cat \"$PARENT/cgroup.subtree_control\") \" in *\" $CONTROLLER \"*) ;; *) echo \"$CONTROLLER controller is not delegated by $PARENT\" >&2; exit 1 ;; esac; done',
+    'for CONTROLLER in cpu memory pids; do case \" $(cat \"$WORKLOAD_PATH/cgroup.subtree_control\") \" in *\" $CONTROLLER \"*) ;; *) echo \"$CONTROLLER controller is not enabled for workload children\" >&2; exit 1 ;; esac; done',
+    'read -r CPU_QUOTA CPU_PERIOD < \"$WORKLOAD_PATH/cpu.max\"',
+    'test \"$CPU_QUOTA\" -gt 0 && test \"$CPU_PERIOD\" -gt 0',
+    'MEMORY_MAX=$(cat \"$WORKLOAD_PATH/memory.max\")',
+    'PIDS_MAX=$(cat \"$WORKLOAD_PATH/pids.max\")',
+    'case \"$MEMORY_MAX:$PIDS_MAX\" in *max*) echo \"Workload aggregate memory/PID limits must be finite\" >&2; exit 1 ;; esac',
+    'test \"$MEMORY_MAX\" -gt 0 && test \"$PIDS_MAX\" -gt 0',
+    'export VPS_SANDBOXCTL_CGROUP=\"$WORKLOAD_CGROUP/vps-mcp\"',
+    'echo \"Dedicated workload slice verified: $WORKLOAD_CGROUP cpu.max=$CPU_QUOTA $CPU_PERIOD memory.max=$MEMORY_MAX pids.max=$PIDS_MAX\"',
+    'echo \"SYSTEMD USER WORKLOAD SLICE CHECK PASSED\"',
   ].join(String.fromCharCode(10));
 }
 
@@ -58,7 +60,7 @@ function buildUnitScript(operation, unitName) {
   const checks = cgroupChecks();
   const preflight = `${NODE} ${PREFLIGHT}`;
   const info = `${PODMAN} --cgroup-manager=cgroupfs info --debug`;
-  const smoke = `${PODMAN} --cgroup-manager=cgroupfs run --cgroup-parent="$CGROUP" --rm --pull=missing ${ALPINE_IMAGE} id`;
+  const smoke = `${PODMAN} --cgroup-manager=cgroupfs run --cgroup-parent="$VPS_SANDBOXCTL_CGROUP" --rm --pull=missing ${ALPINE_IMAGE} id`;
   const acceptanceCommand = `${NODE} ${ACCEPTANCE}`;
 
   if (operation === 'preflight') return `${preflight}\n${checks}`;
@@ -87,7 +89,7 @@ export function buildSystemdRunArgs(operation, unitName, sandboxUid) {
     '--property=DelegateSubgroup=init.scope',
     '--property=NoNewPrivileges=no',
     // The system manager performs capability and namespace setup before dropping to the dedicated sandbox UID.
-    // cgroupfs keeps Podman-created cgroups inside this service's delegated subtree.
+    // Podman delegates workload scopes to the dedicated vps-sandbox user-manager slice.
     '--property=ProtectSystem=strict',
     '--property=ProtectHome=read-only',
     `--property=InaccessiblePaths=${PROTECTED_HOST_PATHS.join(' ')}`,
