@@ -10,15 +10,21 @@ const state = vi.hoisted(() => ({
     persistentEnvironmentPaths: [] as string[],
   },
   profileReady: false,
+  repositoryLockDepth: 0,
 }));
 vi.mock("./config.js", () => ({ config: { get dataDir() { return state.dataDir; } } }));
 vi.mock("./repositories.js", () => ({
   getManagedRepository: async () => ({ ...state.repository, persistentEnvironmentPaths: [...state.repository.persistentEnvironmentPaths] }),
   updateRepository: async (input: { persistentEnvironmentPaths: string[] }) => {
+    if (state.repositoryLockDepth > 0) throw new Error("updateRepository must not reacquire a held repository lock");
     state.repository.persistentEnvironmentPaths = [...input.persistentEnvironmentPaths];
     return state.repository;
   },
-  withRepositoryLock: async (_id: string, operation: (repository: typeof state.repository) => Promise<unknown>) => operation(state.repository),
+  withRepositoryLock: async (_id: string, operation: (repository: typeof state.repository) => Promise<unknown>) => {
+    state.repositoryLockDepth += 1;
+    try { return await operation(state.repository); }
+    finally { state.repositoryLockDepth -= 1; }
+  },
 }));
 vi.mock("./service-profiles.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./service-profiles.js")>();
@@ -45,6 +51,7 @@ function dependencyRuntimeMocks() {
     inspectSharedMysqlProjectDatabase: vi.fn().mockResolvedValue({ database: { status: 'ready' } }),
     revokeSharedMysqlProjectDatabase: vi.fn().mockResolvedValue({ database: { status: 'revoked' } }),
     retireSharedMysqlProjectDatabase: vi.fn().mockResolvedValue({ database: { status: 'retired' } }),
+    releaseProjectResources: vi.fn().mockResolvedValue({ released: true }),
     ensureSharedMysqlService: vi.fn().mockResolvedValue({ workload: { status: 'running' } }),
     stopSharedMysqlService: vi.fn().mockResolvedValue({ stopped: true }),
     createProjectDependencyWorkload: vi.fn(async (input: { workloadId: string }) => ({ workload: { id: input.workloadId, status: "created" } })),
@@ -61,7 +68,7 @@ const previousProjectEnvironmentRoot = process.env.VPS_SANDBOX_PROJECT_ENV_ROOT;
 const previousProjectEnvironmentRootsJson = process.env.VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON;
 delete process.env.VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON;
 process.env.VPS_SANDBOX_PROJECT_ENV_ROOT = path.join(state.dataDir, "project-environments");
-const { backupProjectEnvironment, restoreProjectEnvironmentBackup, deprovisionProjectEnvironment, inspectProjectEnvironment, inspectProjectEnvironmentRuntime, listProjectEnvironments, prepareProjectEnvironmentMountAccess, provisionProjectEnvironment, registerProjectEnvironment, setProjectEnvironmentRelease, startProjectEnvironment, stopProjectEnvironment, updateProjectEnvironment } = await import("./project-environments.js");
+const { backupProjectEnvironment, restoreProjectEnvironmentBackup, deprovisionProjectEnvironment, inspectProjectEnvironment, inspectProjectEnvironmentRuntime, listProjectEnvironments, prepareProjectEnvironmentMountAccess, provisionProjectEnvironment, registerProjectEnvironment, retireProjectEnvironment, setProjectEnvironmentRelease, startProjectEnvironment, stopProjectEnvironment, updateProjectEnvironment } = await import("./project-environments.js");
 
 beforeAll(async () => { await fs.mkdir(state.dataDir, { recursive: true }); });
 afterAll(async () => {
@@ -734,4 +741,39 @@ it("creates and restores encrypted backups only for the registered project ident
       backupId: "234e5321-b4d7-4d4f-be92-ce56a984adaa", confirm: true,
     }));
   } finally { state.repository = previousRepository; }
+});
+
+
+it("retires an environment without reacquiring its held repository lock", async () => {
+  const previousRepository = state.repository;
+  const repositoryId = "acme-retirement-lock-a1b2c3d4e5";
+  state.repository = {
+    id: repositoryId,
+    fullName: "acme/retirement-lock",
+    status: "cloned",
+    persistentEnvironmentPaths: [],
+  };
+  try {
+    const registered = await registerProjectEnvironment({
+      repositoryId,
+      profileId: "laravel-php",
+      enabledDependencies: ["mysql"],
+    });
+    await updateProjectEnvironment({
+      repositoryId,
+      desiredState: "deprovisioned",
+      observedState: "deprovisioned",
+      sharedMysqlDatabaseStatus: "revoked",
+      reconciled: true,
+    });
+
+    const result = await retireProjectEnvironment(repositoryId, dependencyRuntimeMocks() as never, true);
+
+    expect(result).toMatchObject({ retired: true, repositoryId, environmentId: registered.environment.id });
+    await expect(fs.stat(registered.environment.rootPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(state.repository.persistentEnvironmentPaths).not.toContain(registered.environment.rootPath);
+    expect((await listProjectEnvironments()).environments.some((environment) => environment.repositoryId === repositoryId)).toBe(false);
+  } finally {
+    state.repository = previousRepository;
+  }
 });
