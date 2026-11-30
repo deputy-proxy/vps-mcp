@@ -130,24 +130,25 @@ export function collectSnapshot() {
     hostControlGroup && /^\/system\.slice\/vps-sandboxctl-[a-z]+-[0-9]+\.service$/.test(hostControlGroup)
   );
   const sandboxUid = command('id', ['-u', RUNTIME_USER]);
-  const workloadSlice = 'vps-sandbox-workloads.slice';
+  const workloadSlice = 'vps.slice';
   const workloadControlGroup = command('systemctl', ['--user', 'show', workloadSlice, '--property=ControlGroup', '--value']);
   const workloadActiveState = command('systemctl', ['--user', 'show', workloadSlice, '--property=ActiveState', '--value']);
   const expectedWorkloadControlGroup = sandboxUid
-    ? `/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service/vps.slice/vps-sandbox.slice/${workloadSlice}`
+    ? `/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service/${workloadSlice}`
     : null;
   const workloadCgroup = workloadControlGroup && workloadControlGroup === expectedWorkloadControlGroup
     ? `/sys/fs/cgroup${workloadControlGroup}` : null;
   const requiredControllers = ['cpu', 'memory', 'pids'];
   const workloadControllers = workloadCgroup
     ? read(`${workloadCgroup}/cgroup.controllers`)?.split(/\s+/).filter(Boolean) ?? [] : [];
-  const ancestorPaths = sandboxUid ? [
-    `/sys/fs/cgroup/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service`,
-    `/sys/fs/cgroup/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service/vps.slice`,
-    `/sys/fs/cgroup/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service/vps.slice/vps-sandbox.slice`,
-  ] : [];
-  const ancestorsDelegateCpu = ancestorPaths.length === 3 && ancestorPaths.every((directory) =>
-    (read(`${directory}/cgroup.subtree_control`) ?? '').split(/\s+/).includes('cpu'));
+  const userManagerCgroup = sandboxUid
+    ? `/sys/fs/cgroup/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service` : null;
+  const userManagerControllers = userManagerCgroup
+    ? (read(`${userManagerCgroup}/cgroup.subtree_control`) ?? '').split(/\s+/).filter(Boolean) : [];
+  const workloadChildControllers = workloadCgroup
+    ? (read(`${workloadCgroup}/cgroup.subtree_control`) ?? '').split(/\s+/).filter(Boolean) : [];
+  const managerDelegatesControllers = requiredControllers.every((controller) => userManagerControllers.includes(controller));
+  const workloadDelegatesControllers = requiredControllers.every((controller) => workloadChildControllers.includes(controller));
   const effectiveCpuMax = workloadCgroup ? read(`${workloadCgroup}/cpu.max`) : null;
   const effectiveMemoryMax = workloadCgroup ? read(`${workloadCgroup}/memory.max`) : null;
   const effectivePidsMax = workloadCgroup ? read(`${workloadCgroup}/pids.max`) : null;
@@ -157,7 +158,7 @@ export function collectSnapshot() {
   const finitePidsLimit = Boolean(effectivePidsMax && /^\d+$/.test(effectivePidsMax) && Number(effectivePidsMax) > 0);
   const workloadSliceReady = workloadActiveState === 'active' && Boolean(workloadCgroup)
     && requiredControllers.every((controller) => workloadControllers.includes(controller))
-    && ancestorsDelegateCpu && finiteCpuLimit && finiteMemoryLimit && finitePidsLimit;
+    && managerDelegatesControllers && workloadDelegatesControllers && finiteCpuLimit && finiteMemoryLimit && finitePidsLimit;
   const cgroupDelegation = unitIdentityValid && workloadSliceReady;
 
   return {
@@ -165,7 +166,7 @@ export function collectSnapshot() {
     executionUser,
     cgroup: command('stat', ['-fc', '%T', '/sys/fs/cgroup']),
     cgroupDelegation,
-    cgroupDelegationDetail: `diagnostic unit=${hostControlGroup ?? 'unavailable'}; unit identity valid=${unitIdentityValid}; workload slice=${workloadControlGroup ?? 'unavailable'}; active=${workloadActiveState}; controllers=${workloadControllers.join(' ') || 'unavailable'}; ancestor CPU delegation=${ancestorsDelegateCpu}; cpu.max=${effectiveCpuMax ?? 'unavailable'}; memory.max=${effectiveMemoryMax ?? 'unavailable'}; pids.max=${effectivePidsMax ?? 'unavailable'}`,
+    cgroupDelegationDetail: `diagnostic unit=${hostControlGroup ?? 'unavailable'}; unit identity valid=${unitIdentityValid}; workload slice=${workloadControlGroup ?? 'unavailable'}; active=${workloadActiveState}; controllers=${workloadControllers.join(' ') || 'unavailable'}; user-manager delegation=${managerDelegatesControllers}; workload child controllers=${workloadDelegatesControllers}; cpu.max=${effectiveCpuMax ?? 'unavailable'}; memory.max=${effectiveMemoryMax ?? 'unavailable'}; pids.max=${effectivePidsMax ?? 'unavailable'}`,
     userNamespace: userns.ok,
     userNamespaceDetail: userns.detail,
     subuid,

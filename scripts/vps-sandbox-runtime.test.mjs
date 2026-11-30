@@ -622,7 +622,7 @@ describe('rootless workload lifecycle isolation', () => {
       executionMount: { path: '/var/lib/vps-sandbox/execution-logs/134e5321-b4d7-4d4f-be92-ce56a984adaa', destination: '/run/vps-mcp-executions' },
     });
     expect(args).toContain('--cgroup-parent');
-    expect(args).toContain('vps-sandbox-workloads.slice');
+    expect(args).toContain('vps.slice');
     expect(args).toContain('--network=none');
     expect(args).toContain('--http-proxy=false');
     expect(args.some((arg) => arg.startsWith('HTTP_PROXY='))).toBe(false);

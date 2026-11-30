@@ -13,7 +13,7 @@ describe('privileged runtime helper command construction', () => {
     expect(args).toContain('--property=DelegateSubgroup=init.scope');
     expect(args).toContain('--property=NoNewPrivileges=no');
     expect(script).toContain('EXPECTED_INVOCATION=$(systemctl show');
-    expect(script).toContain('WORKLOAD_SLICE=vps-sandbox-workloads.slice');
+    expect(script).toContain('WORKLOAD_SLICE=vps.slice');
     expect(script).toContain('systemctl --user show');
     expect(script).toContain('EXPECTED_WORKLOAD_CGROUP=');
     expect(script).toContain('cpu.max');

@@ -3,3 +3,6 @@ CPUAccounting=yes
 MemoryAccounting=yes
 TasksAccounting=yes
 CPUWeight=100
+CPUQuota=@@CPU_QUOTA@@
+MemoryMax=@@MEMORY_MAX@@
+TasksMax=@@GLOBAL_PIDS@@

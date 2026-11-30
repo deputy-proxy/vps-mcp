@@ -82,7 +82,7 @@ function isInDedicatedWorkloadSlice(container) {
   const cgroupPath = container?.State?.CgroupPath ?? container?.CgroupPath;
   if (typeof cgroupPath !== 'string' || cgroupPath.length === 0) return false;
   const normalized = cgroupPath.startsWith('/') ? cgroupPath : `/${cgroupPath}`;
-  const expected = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-sandbox.slice/vps-sandbox-workloads.slice/`;
+  const expected = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/`;
   return normalized.startsWith(expected);
 }
 function projectDependencyAcceptance(taskContainerName) {
@@ -316,7 +316,7 @@ function main() {
     process.exit(77);
   }
 
-  if (CGROUP_PARENT !== 'vps-sandbox-workloads.slice') {
+  if (CGROUP_PARENT !== 'vps.slice') {
     console.error('Acceptance suite requires the fixed dedicated workload slice parent.');
     process.exit(77);
   }
