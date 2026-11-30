@@ -4137,11 +4137,16 @@ export function projectServiceBootRecoveryAction(record, runtimeState) {
   return 'operator-review';
 }
 
+export function safeError(error) {
+  const message = error instanceof Error ? error.message : String(error ?? 'Unknown runtime error');
+  return redactSensitiveText(message).slice(0, 500);
+}
+
 export function projectServiceRecoveryFailureRecord(record, error, updatedAt = new Date().toISOString()) {
   return {
     ...record,
     status: 'unknown',
-    error: (error instanceof Error ? error.message : String(error || 'Project-service recovery failed')).slice(0, 500),
+    error: safeError(error),
     updatedAt,
   };
 }
