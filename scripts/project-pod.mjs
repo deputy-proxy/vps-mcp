@@ -47,25 +47,25 @@ export function summarizeProjectPodInspection(value) {
     },
     policy: {
       managed: labels[LABEL_MANAGED] === 'true',
-      repositoryId: typeof labels[LABEL_REPOSITORY] === 'string' ? labels[LABEL_REPOSITORY].slice(0, 200) : null,
+      repositoryId: typeof labels[LABEL_REPOSITORY] === 'string' ? labels[LABEL_REPOSITORY].slice(0, 64) : null,
       networkPolicy: typeof labels[LABEL_NETWORK_POLICY] === 'string' ? labels[LABEL_NETWORK_POLICY].slice(0, 64) : null,
       createInfra: pod.CreateInfra === true,
-      infraContainerId: typeof pod.InfraContainerID === 'string' ? pod.InfraContainerID.slice(0, 64) : null,
+      infraContainerId: typeof pod.InfraContainerID === 'string' ? pod.InfraContainerID.slice(0, 24) : null,
       sharedNamespaces: Array.isArray(pod.SharedNamespaces)
-        ? pod.SharedNamespaces.slice(0, 8).map((item) => typeof item === 'string' ? item.slice(0, 32) : '[invalid]')
+        ? pod.SharedNamespaces.slice(0, 4).map((item) => typeof item === 'string' ? item.slice(0, 16) : '[invalid]')
         : null,
       hostNetwork: typeof pod.InfraConfig?.HostNetwork === 'boolean' ? pod.InfraConfig.HostNetwork : null,
       publishedPortCount,
       restartPolicy: typeof pod.RestartPolicy === 'string' ? pod.RestartPolicy.slice(0, 32) : null,
-      cgroupParent: typeof pod.CgroupParent === 'string' ? pod.CgroupParent.slice(0, 256) : null,
+      cgroupParent: typeof pod.CgroupParent === 'string' ? pod.CgroupParent.slice(0, 64) : null,
     },
     inventory: {
       declaredCount: Number.isInteger(pod.NumContainers) ? pod.NumContainers : null,
-      containers: Array.isArray(pod.Containers) ? pod.Containers.slice(0, 12).map((container) => ({
+      containers: Array.isArray(pod.Containers) ? pod.Containers.slice(0, 4).map((container) => ({
         id: typeof (container.Id ?? container.id) === 'string' ? (container.Id ?? container.id).slice(0, 12) : null,
-        state: typeof (container.State ?? container.state) === 'string' ? (container.State ?? container.state).slice(0, 32) : null,
+        state: typeof (container.State ?? container.state) === 'string' ? (container.State ?? container.state).slice(0, 16) : null,
       })) : null,
-      truncated: Array.isArray(pod.Containers) && pod.Containers.length > 12,
+      truncated: Array.isArray(pod.Containers) && pod.Containers.length > 4,
     },
   };
 }
