@@ -30,6 +30,62 @@ function onePod(value) {
   return parsed;
 }
 
+export function summarizeProjectPodInspection(value) {
+  let pod;
+  try { pod = onePod(value); } catch { return null; }
+  if (!['Name', 'Id', 'Labels', 'SharedNamespaces', 'InfraConfig', 'Containers'].some((key) => Object.hasOwn(pod, key))) return null;
+  const labels = pod.Labels && typeof pod.Labels === 'object' ? pod.Labels : {};
+  const bindings = pod.InfraConfig?.PortBindings;
+  const publishedPortCount = bindings && typeof bindings === 'object'
+    ? Object.values(bindings).reduce((total, items) => total + (Array.isArray(items) ? items.length : 0), 0)
+    : 0;
+  return {
+    identity: {
+      name: typeof pod.Name === 'string' ? pod.Name.slice(0, 128) : null,
+      id: typeof pod.Id === 'string' ? pod.Id.slice(0, 64) : null,
+      state: typeof pod.State === 'string' ? pod.State.slice(0, 32) : null,
+    },
+    policy: {
+      managed: labels[LABEL_MANAGED] === 'true',
+      repositoryId: typeof labels[LABEL_REPOSITORY] === 'string' ? labels[LABEL_REPOSITORY].slice(0, 200) : null,
+      networkPolicy: typeof labels[LABEL_NETWORK_POLICY] === 'string' ? labels[LABEL_NETWORK_POLICY].slice(0, 64) : null,
+      createInfra: pod.CreateInfra === true,
+      infraContainerId: typeof pod.InfraContainerID === 'string' ? pod.InfraContainerID.slice(0, 64) : null,
+      sharedNamespaces: Array.isArray(pod.SharedNamespaces)
+        ? pod.SharedNamespaces.slice(0, 8).map((item) => typeof item === 'string' ? item.slice(0, 32) : '[invalid]')
+        : null,
+      hostNetwork: typeof pod.InfraConfig?.HostNetwork === 'boolean' ? pod.InfraConfig.HostNetwork : null,
+      publishedPortCount,
+      restartPolicy: typeof pod.RestartPolicy === 'string' ? pod.RestartPolicy.slice(0, 32) : null,
+      cgroupParent: typeof pod.CgroupParent === 'string' ? pod.CgroupParent.slice(0, 256) : null,
+    },
+    inventory: {
+      declaredCount: Number.isInteger(pod.NumContainers) ? pod.NumContainers : null,
+      containers: Array.isArray(pod.Containers) ? pod.Containers.slice(0, 12).map((container) => ({
+        id: typeof (container.Id ?? container.id) === 'string' ? (container.Id ?? container.id).slice(0, 12) : null,
+        state: typeof (container.State ?? container.state) === 'string' ? (container.State ?? container.state).slice(0, 32) : null,
+      })) : null,
+      truncated: Array.isArray(pod.Containers) && pod.Containers.length > 12,
+    },
+  };
+}
+
+export function summarizeProjectPodInfraInspection(value) {
+  let infra;
+  try { infra = onePod(value); } catch { return null; }
+  const bindings = infra.HostConfig?.PortBindings;
+  const publishedPortCount = bindings && typeof bindings === 'object'
+    ? Object.values(bindings).reduce((total, items) => total + (Array.isArray(items) ? items.length : 0), 0)
+    : 0;
+  return {
+    id: typeof infra.Id === 'string' ? infra.Id.slice(0, 64) : null,
+    podId: typeof infra.Pod === 'string' ? infra.Pod.slice(0, 64) : null,
+    isInfra: infra.IsInfra === true,
+    networkMode: typeof infra.HostConfig?.NetworkMode === 'string' ? infra.HostConfig.NetworkMode.slice(0, 128) : null,
+    publishedPortCount,
+  };
+}
+
 export function validateProjectPodInspection(value, repositoryId) {
   const pod = onePod(value);
   const expectedName = projectPodName(repositoryId);
