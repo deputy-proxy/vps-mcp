@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import net from 'node:net';
+import { runtimeResponseError } from './runtime-recovery-protocol.mjs';
 
 const socketPath = process.env.VPS_SANDBOX_RUNTIME_SOCKET ?? '/run/vps-sandbox-runtime.sock';
 if (!socketPath.startsWith('/run/')) throw new Error('Runtime recovery socket must be under /run');
@@ -21,7 +22,8 @@ async function request(operation, timeoutMs) {
       socket.end();
       try {
         const message = JSON.parse(buffer.slice(0, newline));
-        if (message.error) reject(new Error(message.error.message ?? `${operation} failed`));
+        const error = runtimeResponseError(message, operation);
+        if (error) reject(error);
         else resolve(message.result ?? {});
       } catch (error) { reject(error); }
     });
