@@ -24,12 +24,16 @@ describe('isMountpoint', () => {
     const execute = () => {};
     expect(isMountpoint('/tmp/example', execute)).toBe(true);
   });
+  it('treats util-linux exit code 1 as not mounted', () => {
+    const execute = () => { const error = new Error('not a mountpoint'); error.status = 1; throw error; };
+    expect(isMountpoint('/tmp/example', execute)).toBe(false);
+  });
   it('treats util-linux exit code 32 as not mounted', () => {
     const execute = () => { const error = new Error('not a mountpoint'); error.status = 32; throw error; };
     expect(isMountpoint('/tmp/example', execute)).toBe(false);
   });
   it('propagates unexpected command failures', () => {
-    const execute = () => { const error = new Error('permission denied'); error.status = 1; throw error; };
+    const execute = () => { const error = new Error('permission denied'); error.status = 2; throw error; };
     expect(() => isMountpoint('/tmp/example', execute)).toThrow('permission denied');
   });
 });
