@@ -153,7 +153,7 @@ export function projectDependencyInspectionExpectation(record, runtimeId, pod) {
   return {
     runtimeId, workloadId: record.id, repositoryId: record.repositoryId, environmentId: record.environmentId,
     dependency: record.dependency, image: record.image,
-    podId: pod.id, infraContainerId: pod.infraContainerId,
+    podId: pod.id, infraContainerId: pod.infraContainerId, mounts: record.dependencyMounts,
   };
 }
 
@@ -200,7 +200,13 @@ export function validateProjectDependencyInspection(value, expected) {
   }
   const tmpfsDestinations = expected.dependency === 'mysql' ? ['/tmp', '/run/mysqld'] : ['/tmp', '/data'];
   for (const destination of tmpfsDestinations) {
-    assert(item.Mounts.some((mount) => mount.Type === 'tmpfs' && mount.Destination === destination && mount.RW === true),
+    const configuredTmpfs = item.HostConfig?.Tmpfs?.[destination];
+    const tmpfsOptions = typeof configuredTmpfs === 'string'
+      ? configuredTmpfs.split(',').map((option) => option.trim().toLowerCase())
+      : [];
+    const inspectedTmpfs = item.Mounts.some((mount) => mount.Type === 'tmpfs'
+      && mount.Destination === destination && mount.RW === true);
+    assert(inspectedTmpfs || (tmpfsOptions.includes('rw') && !tmpfsOptions.includes('ro')),
       `Dependency is missing its required writable tmpfs mount at ${destination}`);
   }
   return { workloadId: expected.workloadId, repositoryId: expected.repositoryId, dependency: expected.dependency, runtimeId: item.Id, podId: item.Pod, state: item.State?.Status ?? 'unknown' };

@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { EXECUTION_POLICY, safeExecutionId, executionCommandMetadata, buildExecutionStartArgs, buildExecutionIdentityCheckScript, buildExecutionCancelScript, createExecutionRecord, executionRetentionActions, assertExecutionLogQuota, executionLogReadWindow } from './executions.mjs';
 import { promisify } from 'node:util';
 import { redactSensitiveText } from './secret-redaction.mjs';
-import { buildProjectPodCreateArgs, buildProjectPodMemberArgs, projectPodName, validateProjectPodInspection, validateProjectPodRemovalInspection, validateProjectPodMigrationInspection, validateProjectPodInfraInspection, validateProjectPodMemberInspection, summarizeProjectPodInspection, summarizeProjectPodInfraInspection } from './project-pod.mjs';
+import { buildProjectPodCreateArgs, buildProjectPodMemberArgs, projectPodName, projectWorkloadCgroupParent, validateProjectPodInspection, validateProjectPodRemovalInspection, validateProjectPodMigrationInspection, validateProjectPodInfraInspection, validateProjectPodMemberInspection, summarizeProjectPodInspection, summarizeProjectPodInfraInspection } from './project-pod.mjs';
 import { APPROVED_PROJECT_DEPENDENCY_IMAGES, APPROVED_PROJECT_SERVICE_IMAGES, DEPENDENCIES, PROJECT_DEPENDENCY_RESOURCES, assertProjectDependencyContainerCreationAllowed, buildProjectDependencyCreateArgs, dependencyHealthCommand, dependencyStagingPaths, projectDependencyInspectionExpectation, projectDependencyWorkloadId, validateProjectDependencyDeclaration, validateProjectDependencyInspection } from './project-dependency.mjs';
 import { SHARED_MYSQL_SERVICE, buildSharedMySqlCreateArgs, sharedProjectDatabaseIdentity, sharedProjectDatabaseProvisionSql, sharedProjectDatabaseRevokeSql, sharedProjectDatabaseRetireSql, assertSharedProjectDatabaseDump, sharedMySqlBootRecoveryAction, sharedMySqlEntrypointRecoveryAction, validateSharedMySqlInspection } from './shared-project-services.mjs';
 import { MAX_BACKUP_ARTIFACT_BYTES, createProjectBackupManifest, decodeProjectBackupKey, decryptProjectBackupArtifact, encryptProjectBackupArtifact, validateProjectBackupManifest, replaceProjectStorageContents } from './project-backup.mjs';
@@ -36,7 +36,7 @@ const WORKSPACE_WRITE_LEASE_ROOT = '/var/lib/vps-sandbox/operations/workspace-wr
 const WORKSPACE_WRITE_LEASE_TTL_MS = 30_000;
 const PODMAN = '/usr/bin/podman';
 const SYSTEMD_RUN = '/usr/bin/systemd-run';
-const CGROUP_PARENT = 'vps.slice';
+const CGROUP_PARENT = projectWorkloadCgroupParent();
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -1458,11 +1458,12 @@ export function buildPodmanInvocation(args) {
   assert(Array.isArray(args) && args.every((arg) => typeof arg === 'string'),
     'Podman arguments must be a string array');
   // The runtime service is outside the vps-sandbox user manager's delegated
-  // cgroup tree. Run Podman in a transient user scope so systemd can place the
-  // client in that manager before it creates or execs delegated containers.
+  // cgroup tree. Run Podman in a transient user scope so systemd places the
+  // client inside the delegated tree; cgroupfs avoids Podman's conflicting
+  // transient per-pod systemd slice units while retaining cgroup v2 limits.
   return {
     command: SYSTEMD_RUN,
-    args: ['--user', '--scope', '--quiet', '--', PODMAN, '--cgroup-manager=systemd', ...args],
+    args: ['--user', '--scope', '--quiet', '--', PODMAN, '--cgroup-manager=cgroupfs', ...args],
   };
 }
 async function runPodman(args, timeout = DEFAULT_TIMEOUT_MS, maxBuffer = MAX_RESPONSE_BYTES) {
@@ -1848,7 +1849,7 @@ async function inspectProjectPodForMigration(repositoryId) {
 }
 
 function projectPodRequiresMigration(pod) {
-  return pod.cgroupParent !== 'vps.slice'
+  return pod.cgroupParent !== CGROUP_PARENT
     || pod.sharedNamespaces.length !== 2
     || !pod.sharedNamespaces.includes('net') || !pod.sharedNamespaces.includes('user');
 }
@@ -2513,17 +2514,6 @@ async function createProjectDependencyWorkload(request) {
   const reservation = (await readReservations()).find((item) => item.repositoryId === repositoryId && item.status !== 'released');
   assert(resourceReservationMatches(reservation, reservationResources), 'SANDBOX_PROJECT_RESERVATION_MISMATCH: dependency aggregate reservation is missing or changed');
   for (const key of ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB']) assert(resources[key] <= reservationResources[key], `SANDBOX_PROJECT_RESERVATION_EXCEEDED: dependency ${key} exceeds its aggregate reservation`);
-  const currentRecords = await readWorkloadRecords();
-  await assertManagedContainerAccounting(currentRecords);
-  await assertProjectContainersAccounted(repositoryId, currentRecords);
-  const reservations = await readReservations();
-  const disk = await diskStatus();
-  const admission = evaluateResourceRequest({
-    records: currentRecords, reservations,
-    requested: { workloadType: 'project-dependency', repositoryId, resources },
-    budget: resourceBudget(), freeDiskBytes: disk.freeBytes,
-  });
-  assert(admission.allowed, admission.reasons.join('; '));
   const existing = await readRecord(id).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
   if (existing) {
     assert(existing.workloadType === 'project-dependency' && existing.repositoryId === repositoryId
@@ -2549,6 +2539,19 @@ async function createProjectDependencyWorkload(request) {
     });
     assert(!named, 'Dependency container exists without a verifiable runtime identity; operator review is required');
   }
+  const currentRecords = await readWorkloadRecords();
+  await assertManagedContainerAccounting(currentRecords);
+  await assertProjectContainersAccounted(repositoryId, currentRecords);
+  const reservations = await readReservations();
+  const disk = await diskStatus();
+  const admission = evaluateResourceRequest({
+    // A retry that must recreate a missing container replaces the same durable
+    // dependency record. Do not count that record and the requested replacement twice.
+    records: currentRecords.filter((record) => record.id !== id), reservations,
+    requested: { workloadType: 'project-dependency', repositoryId, resources },
+    budget: resourceBudget(), freeDiskBytes: disk.freeBytes,
+  });
+  assert(admission.allowed, admission.reasons.join('; '));
   const projectPod = await ensureProjectPod(repositoryId);
   const mounts = await stageProjectDependencyMounts(repositoryId, id, dependency);
   const record = {

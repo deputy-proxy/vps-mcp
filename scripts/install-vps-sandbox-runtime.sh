@@ -65,6 +65,11 @@ if [[ -n "${VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON:-}" ]]; then
     [[ -n "${configured_root}" && -n "${configured_owner}" ]] || { echo "Invalid project environment root entry." >&2; exit 2; }
     getent passwd "${configured_owner}" >/dev/null || { echo "Missing project environment owner account: ${configured_owner}." >&2; exit 2; }
     install -d -o "${configured_owner}" -g "${configured_owner}" -m 0700 "${configured_root}"
+    # The runtime scans every configured root to resolve a project runtime.env.
+    # Grant execute-only traversal; never grant directory listing or file access
+    # at the root itself. install -d reapplies mode 0700 and would otherwise
+    # reduce the ACL mask to --- on every installer run.
+    setfacl -m u:vps-sandbox:--x,m::--x "${configured_root}"
     PROJECT_ENV_ROOTS+=("${configured_root}")
   done <<< "${ROOT_CONFIG}"
 else
@@ -72,6 +77,7 @@ else
   [[ "${PROJECT_ENV_OWNER}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "VPS_SANDBOX_PROJECT_ENV_OWNER is invalid." >&2; exit 2; }
   getent passwd "${PROJECT_ENV_OWNER}" >/dev/null || { echo "Missing project environment owner account: ${PROJECT_ENV_OWNER}." >&2; exit 2; }
   install -d -o "${PROJECT_ENV_OWNER}" -g "${PROJECT_ENV_OWNER}" -m 0700 "${PROJECT_ENV_ROOT}"
+  setfacl -m u:vps-sandbox:--x,m::--x "${PROJECT_ENV_ROOT}"
   PROJECT_ENV_ROOTS+=("${PROJECT_ENV_ROOT}")
 fi
 [[ -d "/run/user/${UID_VALUE}" ]] || { echo "Missing /run/user/${UID_VALUE}; enable lingering and the vps-sandbox user manager first." >&2; exit 2; }
@@ -157,9 +163,9 @@ else
   echo "Preserving existing ${RUNTIME_ENV}; inspect its D-Bus and workspace-root values manually."
 fi
 
-# Podman rootless systemd cgroup path construction expects its configured parent
-# to be a direct child of user@UID.service. vps.slice is that direct parent.
-# Its aggregate ceilings also cover legacy workloads in nested child slices.
+# Rootless Podman uses cgroupfs beneath this delegated user-manager slice.
+# The explicit vps-mcp child is the stable parent for all managed containers
+# and pods; it inherits the aggregate ceilings configured on vps.slice.
 read_runtime_setting() {
   local key="$1" value
   value="$(sed -n "s/^${key}=//p" "${RUNTIME_ENV}" | tail -n 1)"

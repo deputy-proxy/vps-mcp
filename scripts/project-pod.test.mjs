@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildProjectPodCreateArgs,
+  projectWorkloadCgroupParent,
   buildProjectPodMemberArgs,
   projectPodName,
   validateProjectPodInspection,
@@ -24,7 +25,7 @@ const pod = {
     'io.cr8or.vps-mcp.network-policy': 'project-private-no-egress',
   },
   CreateInfra: true, InfraContainerID: 'b'.repeat(64),
-  SharedNamespaces: ['net', 'user'], CgroupParent: 'vps.slice',
+  SharedNamespaces: ['net', 'user'], CgroupParent: projectWorkloadCgroupParent(),
   InfraConfig: { HostNetwork: false, PortBindings: {} },
   RestartPolicy: 'unless-stopped', State: 'Created', Containers: [],
 };
@@ -42,6 +43,8 @@ describe('project-private Podman pod contract', () => {
     expect(installer).toContain('project-backup.mjs');
     expect(installer).toContain('${LIBEXEC}/project-pod.mjs');
     expect(installer).toContain('export VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON=');
+    expect(installer).toContain('setfacl -m u:vps-sandbox:--x,m::--x \"${configured_root}\"');
+    expect(installer).toContain('install -d reapplies mode 0700');
     expect(installer).toContain('vps.slice');
     expect(installer).toContain('VPS_SANDBOX_GLOBAL_CPU_MILLI');
     expect(installer).toContain('VPS_SANDBOX_GLOBAL_MEMORY_MIB');
@@ -64,6 +67,12 @@ describe('project-private Podman pod contract', () => {
     expect(() => projectPodName('../escape')).toThrow('Invalid project pod repository identity');
   });
 
+  it('derives an absolute cgroupfs parent beneath the delegated user slice', () => {
+    expect(projectWorkloadCgroupParent(995)).toBe('/user.slice/user-995.slice/user@995.service/vps.slice/vps-mcp');
+    expect(projectWorkloadCgroupParent(0)).toBe('/user.slice/user-0.slice/user@0.service/vps.slice/vps-mcp');
+    expect(() => projectWorkloadCgroupParent(-1)).toThrow('Invalid sandbox UID');
+  });
+
   it('creates an isolated network namespace with no published ports', () => {
     const args = buildProjectPodCreateArgs(repositoryId);
     expect(args).toContain('--network=none');
@@ -72,7 +81,7 @@ describe('project-private Podman pod contract', () => {
     expect(args).toContain('--infra=true');
     expect(args).toContain('--restart=unless-stopped');
     expect(args).toContain('--cgroup-parent');
-    expect(args).toContain('vps.slice');
+    expect(args).toContain(projectWorkloadCgroupParent());
     expect(args).not.toContain('--publish');
     expect(args).not.toContain('--network=host');
   });
@@ -106,7 +115,7 @@ describe('project-private Podman pod contract', () => {
         managed: true, repositoryId, networkPolicy: 'project-private-no-egress',
         createInfra: true, infraContainerId: pod.InfraContainerID.slice(0, 24),
         sharedNamespaces: ['net', 'user'], hostNetwork: false, publishedPortCount: 0,
-        restartPolicy: 'unless-stopped', cgroupParent: 'vps.slice',
+        restartPolicy: 'unless-stopped', cgroupParent: projectWorkloadCgroupParent(),
       },
       inventory: { declaredCount: 1, containers: [{ id: 'c'.repeat(12), state: 'created' }], truncated: false },
     });

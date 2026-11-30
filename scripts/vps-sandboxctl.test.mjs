@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildSystemdRunArgs } from './vps-sandboxctl.mjs';
 
 describe('privileged runtime helper command construction', () => {
-  it('validates the dedicated user workload slice before running systemd-managed Podman', () => {
+  it('validates the dedicated user workload slice before running cgroupfs-managed Podman', () => {
     const args = buildSystemdRunArgs('smoke', 'vps-sandboxctl-smoke-1234', '995');
     const script = args.at(-1);
     expect(args[0]).toBe('--system');
@@ -19,10 +19,10 @@ describe('privileged runtime helper command construction', () => {
     expect(script).toContain('cpu.max');
     expect(script).toContain('memory.max');
     expect(script).toContain('pids.max');
-    expect(script).toContain('export VPS_SANDBOXCTL_CGROUP=');
-    expect(script).toContain('--cgroup-manager=systemd');
+    expect(script).toContain('$WORKLOAD_CGROUP/vps-mcp');
+    expect(script).toContain('--cgroup-manager=cgroupfs');
     expect(script).toContain('--cgroup-parent=\"$VPS_SANDBOXCTL_CGROUP\"');
-    expect(script).not.toContain('cgroup-manager=cgroupfs');
+    expect(script).not.toContain('cgroup-manager=systemd');
     expect(script).not.toContain('echo \"+cpu\" >');
     expect(args).toContain('--property=ProtectSystem=strict');
     expect(args).toContain('--property=InaccessiblePaths=/etc/vps-mcp /opt/vps-mcp /srv/vps-mcp /root');
