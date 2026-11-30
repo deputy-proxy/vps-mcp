@@ -673,7 +673,7 @@ export async function deprovisionProjectEnvironment(repositoryId: string, runtim
 export async function retireProjectEnvironment(repositoryId: string, runtime: SandboxRuntimeAdapter, confirm: boolean) {
   if (!confirm) throw new Error("Retiring a project environment requires confirm=true because it permanently deletes releases, database, storage, backups and generated credentials");
   assertRepositoryId(repositoryId);
-  return withRepositoryLock(repositoryId, async () => {
+  const retirement = await withRepositoryLock(repositoryId, async () => {
     const { environment } = await inspectProjectEnvironment(repositoryId);
     if (environment.desiredState !== "deprovisioned" || environment.observedState !== "deprovisioned"
       || environment.workloadIds.length > 0 || environment.workloadReleaseId !== null || environment.lastError !== null) {
@@ -696,20 +696,25 @@ export async function retireProjectEnvironment(repositoryId: string, runtime: Sa
     if (rootStat) await fs.rm(expectedRoot, { recursive: true, force: true });
     await runtime.releaseProjectResources(repositoryId);
 
-    const repository = await getManagedRepository(repositoryId);
-    const persistentEnvironmentPaths = repository.persistentEnvironmentPaths.filter((item) => path.resolve(item) !== expectedRoot);
-    await updateRepository({ id: repository.id, persistentEnvironmentPaths });
-    await withLock("registry", async () => {
-      const registry = await readRegistry();
-      const current = registry.environments.find((item) => item.repositoryId === repositoryId);
-      if (!current || current.id !== environment.id || current.desiredState !== "deprovisioned" || current.workloadIds.length > 0) {
-        throw new Error("Project environment changed during retirement; operator review required");
-      }
-      registry.environments = registry.environments.filter((item) => item.repositoryId !== repositoryId);
-      await writeRegistry(registry);
-    });
-    return { retired: true, repositoryId, environmentId: environment.id, deletedPath: expectedRoot };
+    return { environment, expectedRoot };
   });
+
+  // updateRepository acquires the same per-repository lock. Run it only after
+  // releasing the retirement lock to avoid a non-reentrant nested-lock timeout.
+  const repository = await getManagedRepository(repositoryId);
+  const persistentEnvironmentPaths = repository.persistentEnvironmentPaths.filter((item) => path.resolve(item) !== retirement.expectedRoot);
+  await updateRepository({ id: repository.id, persistentEnvironmentPaths });
+
+  await withRepositoryLock(repositoryId, async () => withLock("registry", async () => {
+    const registry = await readRegistry();
+    const current = registry.environments.find((item) => item.repositoryId === repositoryId);
+    if (!current || current.id !== retirement.environment.id || current.desiredState !== "deprovisioned" || current.workloadIds.length > 0) {
+      throw new Error("Project environment changed during retirement; operator review required");
+    }
+    registry.environments = registry.environments.filter((item) => item.repositoryId !== repositoryId);
+    await writeRegistry(registry);
+  }));
+  return { retired: true, repositoryId, environmentId: retirement.environment.id, deletedPath: retirement.expectedRoot };
 }
 
 export async function inspectProjectEnvironmentRuntime(repositoryId: string, runtime: SandboxRuntimeAdapter) {
