@@ -92,7 +92,7 @@ describe('project-private Podman pod contract', () => {
       identity: { name: podName, id: pod.Id, state: 'Created' },
       policy: {
         managed: true, repositoryId, networkPolicy: 'project-private-no-egress',
-        createInfra: true, infraContainerId: pod.InfraContainerID,
+        createInfra: true, infraContainerId: pod.InfraContainerID.slice(0, 24),
         sharedNamespaces: ['net'], hostNetwork: false, publishedPortCount: 0,
         restartPolicy: 'unless-stopped', cgroupParent: 'vps-sandbox-workloads.slice',
       },
@@ -101,6 +101,18 @@ describe('project-private Podman pod contract', () => {
     expect(JSON.stringify(snapshot)).not.toContain('SECRET');
     expect(JSON.stringify(snapshot)).not.toContain('must-not-appear');
     expect(summarizeProjectPodInspection({ Secret: 'ignored' })).toBeNull();
+
+    const oversized = summarizeProjectPodInspection({
+      ...pod,
+      Labels: { ...pod.Labels, 'io.cr8or.vps-mcp.repository': 'r'.repeat(300) },
+      SharedNamespaces: Array.from({ length: 10 }, () => 'namespace-name-that-is-too-long'),
+      CgroupParent: 'c'.repeat(300),
+      Containers: Array.from({ length: 10 }, (_, index) => ({ Id: String(index).padStart(64, 'a'), State: 'created' })),
+    });
+    for (const section of Object.values(oversized)) expect(JSON.stringify(section).length).toBeLessThan(500);
+    expect(oversized.policy.sharedNamespaces).toHaveLength(4);
+    expect(oversized.inventory.containers).toHaveLength(4);
+    expect(oversized.inventory.truncated).toBe(true);
   });
 
   it('summarizes infra inspection without exposing unrelated container configuration', () => {
