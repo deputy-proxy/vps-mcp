@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, projectServiceCgroupTarget, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, hasExactlyOneCanonicalProjectServiceMountSource, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity, sharedProjectDatabaseRecordPath } from './vps-sandbox-runtime.mjs';
+import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, projectServiceCgroupTarget, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceRecoveryFailureRecord, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, hasExactlyOneCanonicalProjectServiceMountSource, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity, sharedProjectDatabaseRecordPath } from './vps-sandbox-runtime.mjs';
 import { resourceReservationMatches } from './resource-governance.mjs';
 import { projectPodName } from './project-pod.mjs';
 import { projectDependencyWorkloadId } from './project-dependency.mjs';
@@ -192,6 +192,34 @@ describe('project-service boot recovery policy', () => {
     [{ workloadType: 'task', status: 'running' }, 'running', 'skip'],
   ])('chooses %s / %s -> %s', (record, runtimeState, expected) => {
     expect(projectServiceBootRecoveryAction(record, runtimeState)).toBe(expected);
+  });
+});
+
+describe('project-service recovery failure quarantine', () => {
+  it('marks a failed recovery unknown and preserves identity and desired state for operator review', () => {
+    const record = {
+      id: '134e5321-b4d7-4d4f-be92-ce56a984adaa',
+      repositoryId: 'deputy-proxy/example',
+      workloadType: 'project-service',
+      status: 'starting',
+      desiredState: 'running',
+      runtimeId: 'a'.repeat(64),
+      releaseId: '18800000-0000-4000-8000-000000000001',
+    };
+    const quarantined = projectServiceRecoveryFailureRecord(record, new Error('Project pod cgroup parent does not match the delegated runtime boundary'), '2026-11-30T08:00:00.000Z');
+    expect(quarantined).toMatchObject({
+      ...record,
+      status: 'unknown',
+      desiredState: 'running',
+      error: 'Project pod cgroup parent does not match the delegated runtime boundary',
+      updatedAt: '2026-11-30T08:00:00.000Z',
+    });
+  });
+
+  it('bounds recovery failure details stored in the workload record', () => {
+    const quarantined = projectServiceRecoveryFailureRecord({ id: '134e5321-b4d7-4d4f-be92-ce56a984adaa' }, 'x'.repeat(900));
+    expect(quarantined.error).toHaveLength(500);
+    expect(quarantined.status).toBe('unknown');
   });
 });
 
