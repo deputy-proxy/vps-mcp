@@ -7,6 +7,7 @@ import {
   projectPodName,
   validateProjectPodInspection,
   validateProjectPodRemovalInspection,
+  validateProjectPodMigrationInspection,
   validateProjectPodInfraInspection,
   validateProjectPodMemberInspection,
   summarizeProjectPodInspection,
@@ -158,6 +159,32 @@ describe('project-private Podman pod contract', () => {
       name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID, containers: [],
     });
     expect(() => validateProjectPodInspection(legacy, repositoryId)).toThrow('share only');
+  });
+
+  it('inspects legacy pods for migration without treating them as startable', () => {
+    const legacy = {
+      ...pod,
+      CgroupParent: 'vps-sandbox-workloads.slice',
+      SharedNamespaces: ['net', 'ipc'],
+      Containers: [
+        { Id: pod.InfraContainerID, State: 'running' },
+        { Id: 'c'.repeat(64), State: 'created' },
+      ],
+    };
+    expect(validateProjectPodMigrationInspection(legacy, repositoryId)).toMatchObject({
+      name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID,
+      cgroupParent: 'vps-sandbox-workloads.slice',
+      containers: [{ id: pod.InfraContainerID }, { id: 'c'.repeat(64) }],
+    });
+    expect(() => validateProjectPodInspection(legacy, repositoryId)).toThrow('share only');
+    expect(() => validateProjectPodMigrationInspection({ ...legacy, InfraConfig: { HostNetwork: true } }, repositoryId))
+      .toThrow('host networking');
+    expect(() => validateProjectPodMigrationInspection({ ...legacy, CgroupParent: '/user.slice' }, repositoryId))
+      .toThrow('approved managed workload boundary');
+    expect(() => validateProjectPodMigrationInspection({ ...legacy, Containers: [...legacy.Containers, legacy.Containers[1]] }, repositoryId))
+      .toThrow('duplicate container identities');
+    expect(() => validateProjectPodMigrationInspection({ ...legacy, Containers: [legacy.Containers[1]] }, repositoryId))
+      .toThrow('exactly one infrastructure container');
   });
 
   it('allows a legacy cgroup parent only for removal, never for normal pod validation', () => {
