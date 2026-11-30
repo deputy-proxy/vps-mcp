@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { EXECUTION_POLICY, safeExecutionId, executionCommandMetadata, buildExecutionStartArgs, buildExecutionIdentityCheckScript, buildExecutionCancelScript, createExecutionRecord, executionRetentionActions, assertExecutionLogQuota, executionLogReadWindow } from './executions.mjs';
 import { promisify } from 'node:util';
 import { redactSensitiveText } from './secret-redaction.mjs';
-import { buildProjectPodCreateArgs, buildProjectPodMemberArgs, projectPodName, validateProjectPodInspection, validateProjectPodRemovalInspection, validateProjectPodInfraInspection, validateProjectPodMemberInspection, summarizeProjectPodInspection, summarizeProjectPodInfraInspection } from './project-pod.mjs';
+import { buildProjectPodCreateArgs, buildProjectPodMemberArgs, projectPodName, validateProjectPodInspection, validateProjectPodRemovalInspection, validateProjectPodMigrationInspection, validateProjectPodInfraInspection, validateProjectPodMemberInspection, summarizeProjectPodInspection, summarizeProjectPodInfraInspection } from './project-pod.mjs';
 import { APPROVED_PROJECT_DEPENDENCY_IMAGES, APPROVED_PROJECT_SERVICE_IMAGES, DEPENDENCIES, PROJECT_DEPENDENCY_RESOURCES, assertProjectDependencyContainerCreationAllowed, buildProjectDependencyCreateArgs, dependencyHealthCommand, dependencyStagingPaths, projectDependencyWorkloadId, validateProjectDependencyInspection } from './project-dependency.mjs';
 import { SHARED_MYSQL_SERVICE, buildSharedMySqlCreateArgs, sharedProjectDatabaseIdentity, sharedProjectDatabaseProvisionSql, sharedProjectDatabaseRevokeSql, assertSharedProjectDatabaseDump, sharedMySqlBootRecoveryAction, sharedMySqlEntrypointRecoveryAction, validateSharedMySqlInspection } from './shared-project-services.mjs';
 import { MAX_BACKUP_ARTIFACT_BYTES, createProjectBackupManifest, decodeProjectBackupKey, decryptProjectBackupArtifact, encryptProjectBackupArtifact, validateProjectBackupManifest, replaceProjectStorageContents } from './project-backup.mjs';
@@ -1832,6 +1832,101 @@ async function verifyProjectServicePod(record, runtimeId) {
   return pod;
 }
 
+async function inspectProjectPodForMigration(repositoryId) {
+  const name = projectPodName(repositoryId);
+  const result = await runPodman(['pod', 'inspect', '--format', '{{json .}}', name]);
+  let raw;
+  try { raw = JSON.parse(result.stdout.trim()); } catch { throw new Error('Podman returned invalid legacy project pod inspection JSON'); }
+  const pod = validateProjectPodMigrationInspection(raw, repositoryId);
+  const infraResult = await runPodman(['inspect', '--format', '{{json .}}', pod.infraContainerId]);
+  let infra;
+  try { infra = JSON.parse(infraResult.stdout.trim()); } catch { throw new Error('Podman returned invalid legacy project pod infra inspection JSON'); }
+  validateProjectPodInfraInspection(infra, pod);
+  return pod;
+}
+
+function projectPodRequiresMigration(pod) {
+  return pod.cgroupParent !== 'vps.slice'
+    || pod.sharedNamespaces.length !== 1 || pod.sharedNamespaces[0] !== 'net';
+}
+
+async function assertProjectPodMembersAccounted(repositoryId, records) {
+  if (!(await projectPodExists(repositoryId))) return;
+  const pod = await inspectProjectPodForMigration(repositoryId);
+  const members = pod.containers.filter((container) => container.id !== pod.infraContainerId);
+  for (const member of members) {
+    const candidates = records.filter((record) => record.repositoryId === repositoryId
+      && ['project-service', 'project-dependency'].includes(record.workloadType)
+      && record.status !== 'removed');
+    let matched = false;
+    for (const record of candidates) {
+      const runtimeId = await resolveRuntimeId(record);
+      if (runtimeId !== member.id) continue;
+      if (record.workloadType === 'project-service') await verifyProjectServicePod(record, runtimeId);
+      else await verifyProjectDependency(record, runtimeId);
+      matched = true;
+      break;
+    }
+    assert(matched,
+      'SANDBOX_CAPACITY_UNKNOWN: project pod contains a workload container without a matching durable record; operator review is required');
+  }
+}
+
+async function removeEmptyLegacyProjectPod(repositoryId) {
+  if (!(await projectPodExists(repositoryId))) return { removed: false, notFound: true };
+  const pod = await inspectProjectPodForMigration(repositoryId);
+  if (!projectPodRequiresMigration(pod)) return { removed: false, current: true };
+  const members = pod.containers.filter((container) => container.id !== pod.infraContainerId);
+  assert(members.length === 0,
+    'Legacy project pod contains workload containers without matching durable records; operator review is required');
+  const removed = await removeProjectPodIfEmpty(repositoryId);
+  await appendAudit('project-pod.legacy-empty-migrated', {
+    repositoryId, podId: pod.id, cgroupParent: pod.cgroupParent,
+    sharedNamespaces: pod.sharedNamespaces, persistentProjectDataPreserved: true,
+  });
+  return removed;
+}
+
+async function removeLegacyProjectServiceForReprovision(record, runtimeId) {
+  assert(record.workloadType === 'project-service' && record.status === 'unknown'
+    && record.repositoryId && record.id && runtimeId,
+  'Legacy project-service migration requires its quarantined durable workload identity');
+  const pod = await inspectProjectPodForMigration(record.repositoryId);
+  assert(projectPodRequiresMigration(pod), 'Project pod does not require legacy migration; refusing automatic container replacement');
+  const members = pod.containers.filter((container) => container.id !== pod.infraContainerId);
+  assert(members.length === 1 && members[0].id === runtimeId,
+    'Legacy project pod contains additional or mismatched workload containers; operator review is required');
+  const memberResult = await runPodman(['inspect', '--format', '{{json .}}', runtimeId]);
+  let member;
+  try { member = JSON.parse(memberResult.stdout.trim()); } catch { throw new Error('Podman returned invalid legacy project-service inspection JSON'); }
+  validateProjectPodMemberInspection(member, pod);
+  assert(member.Id === runtimeId && member.Config?.Image === record.image
+    && String(member.Config?.User ?? '').split(':')[0] === '10001',
+  'Legacy project-service container identity or immutable image does not match its durable record');
+  assert(member.Config?.Labels?.['io.cr8or.vps-mcp.workload'] === record.id
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.repository'] === record.repositoryId
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.type'] === 'project-service'
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.environment'] === record.environmentId
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.profile'] === record.profileId
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.profile-version'] === String(record.profileVersion)
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.image-digest'] === record.image.slice(record.image.lastIndexOf('@') + 1),
+  'Legacy project-service labels do not match its durable environment and release identity');
+  validateProjectServiceContainerSecurity(member, record.restartPolicy);
+  validateProjectServiceContainerMounts(member, record.projectMounts);
+  const state = await inspectContainerState(runtimeId);
+  if (state === 'running') await runPodman(['stop', '--time', '10', runtimeId], 30_000);
+  await runPodman(['rm', '--force', runtimeId], 30_000);
+  const podRemoval = await removeProjectPodIfEmpty(record.repositoryId);
+  assert(podRemoval.removed, 'Legacy project pod was not removed after its verified service container was removed');
+  await releaseProjectServiceMounts(record);
+  await fs.rm(path.dirname(recordPath(record.id)), { recursive: true, force: false });
+  await appendAudit('project-service.legacy-workload-migrated', {
+    workloadId: record.id, repositoryId: record.repositoryId, environmentId: record.environmentId,
+    releaseId: record.releaseId, podId: pod.id, persistentProjectDataPreserved: true,
+  });
+  return { removedRuntimeId: runtimeId, podRemoved: true };
+}
+
 async function removeProjectPodIfEmpty(repositoryId) {
   const name = projectPodName(repositoryId);
   if (!(await projectPodExists(repositoryId))) return { removed: false, notFound: true };
@@ -2968,6 +3063,13 @@ async function createProjectServiceWorkload(request) {
   }
   if (existing?.status === 'unknown') {
     const runtimeId = await resolveRuntimeId(existing);
+    if (runtimeId) {
+      await removeLegacyProjectServiceForReprovision(existing, runtimeId);
+      existing = null;
+    }
+  }
+  if (existing?.status === 'unknown') {
+    const runtimeId = await resolveRuntimeId(existing);
     let namedContainerExists = false;
     try {
       await runPodman(['inspect', '--format', '{{.Id}}', 'vps-wl-' + id]);
@@ -2994,6 +3096,10 @@ async function createProjectServiceWorkload(request) {
   let projectMounts = null;
   let projectPod = null;
   try {
+    const currentRecords = await readWorkloadRecords();
+    await assertProjectContainersAccounted(repositoryId, currentRecords);
+    await assertProjectPodMembersAccounted(repositoryId, currentRecords);
+    if (!existing) await removeEmptyLegacyProjectPod(repositoryId);
     projectPod = await ensureProjectPod(repositoryId);
     await applyProjectEnvironmentDiskQuota(repositoryId, id, reservationResources.diskMiB);
     projectMounts = await stageProjectServiceMounts(repositoryId, id, releaseId, request.dependencies.some((dependency) => dependency.serviceId === SHARED_MYSQL_SERVICE.id));
