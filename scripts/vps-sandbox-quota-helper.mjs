@@ -188,6 +188,8 @@ export function projectEnvironmentMissingNoop(repositoryId,workloadId,options={}
  const entries=options.roots??configuredProjectEnvironmentRoots();
  const matches=[];
  for(const entry of entries){
+  const rootStat=fs.lstatSync(entry.root);
+  if(!rootStat.isDirectory()||rootStat.isSymbolicLink()||fs.realpathSync(entry.root)!==entry.root)throw Error('Approved project environment root is not a canonical real directory');
   const candidate=path.join(entry.root,repositoryId);
   try{const stat=fs.lstatSync(candidate);if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(candidate)!==candidate)throw Error('Project environment is not a canonical real directory');matches.push(entry);}
   catch(error){if(error.code!=='ENOENT')throw error;}
