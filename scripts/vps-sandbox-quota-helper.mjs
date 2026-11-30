@@ -322,6 +322,32 @@ export function ensureProjectRuntimeEnvSymlink(release){
  try{fs.lchownSync(target,releaseStat.uid,releaseStat.gid);}catch(error){fs.unlinkSync(target);throw error;}
  return {path:target,created:true};
 }
+function ensureProjectMountpointDirectory(parent,relativePath,label){
+ const parentStat=fs.lstatSync(parent);
+ if(!parentStat.isDirectory()||parentStat.isSymbolicLink()||fs.realpathSync(parent)!==parent)throw Error(label+' parent must be a canonical real directory');
+ let current=parent;
+ for(const part of relativePath.split('/')){
+  if(!part||part==='.'||part==='..')throw Error(label+' path is invalid');
+  current=path.join(current,part);
+  try{fs.mkdirSync(current,{mode:0o750});fs.chownSync(current,parentStat.uid,parentStat.gid);fs.chmodSync(current,0o750);}
+  catch(error){if(error.code!=='EEXIST')throw error;}
+  const stat=fs.lstatSync(current);
+  if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(current)!==current)throw Error(label+' must be a canonical real directory');
+ }
+ return current;
+}
+export function ensureProjectServiceMountpoints(release,storage){
+ for(const [directory,label] of [[release,'Project release'],[storage,'Project storage']]){
+  const stat=fs.lstatSync(directory);
+  if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(directory)!==directory)throw Error(label+' must be a canonical real directory');
+ }
+ const releaseStorage=ensureProjectMountpointDirectory(release,'storage','Project release storage mountpoint');
+ const cache=ensureProjectMountpointDirectory(release,'bootstrap/cache','Project bootstrap cache mountpoint');
+ for(const relative of ['app','app/public','framework','framework/cache','framework/cache/data','framework/sessions','framework/testing','framework/views','logs']){
+  ensureProjectMountpointDirectory(storage,relative,'Persistent Laravel storage directory');
+ }
+ return {storage:releaseStorage,cache,persistentStorage:storage};
+}
 function revokeMappedUidAclTree(directory,uid){
  const checks='if /usr/bin/getfacl -cp \"$p\" | /usr/bin/grep -q \"^user:'+uid+':\"; then /usr/bin/setfacl -x u:'+uid+' \"$p\"; fi; if [ -d \"$p\" ] && /usr/bin/getfacl -cp \"$p\" | /usr/bin/grep -q \"^default:user:'+uid+':\"; then /usr/bin/setfacl -x d:u:'+uid+' \"$p\"; fi;';
  run('/usr/bin/find',[directory,'-xdev','(','-type','f','-o','-type','d',')','-exec','/bin/sh','-c','for p do '+checks+' done','sh','{}','+'],120000);
@@ -478,6 +504,7 @@ export function stageProjectServiceMounts(repositoryId,workloadId,releaseId,shar
  const sources=resolveProjectServicePaths(repositoryId,releaseId);
  assertProjectEnvironmentOwnership(sources,repositoryId);
  ensureProjectRuntimeEnvSymlink(sources.release);
+ ensureProjectServiceMountpoints(sources.release,sources.storage);
  if(typeof sharedMysqlEnabled!=='boolean')throw Error('Shared MySQL mount selection must be boolean');
  if(sharedMysqlEnabled){grantSharedMysqlSocketTraversal();canonicalDirectory(sharedMysqlSocketRoot,'Shared MySQL socket directory');const socket=fs.lstatSync(path.join(sharedMysqlSocketRoot,'mysqld.sock'));if(!socket.isSocket()||socket.isSymbolicLink())throw Error('Shared MySQL Unix socket is unavailable');}
  const sandboxGid=Number(run('/usr/bin/id',['-g','vps-sandbox']));

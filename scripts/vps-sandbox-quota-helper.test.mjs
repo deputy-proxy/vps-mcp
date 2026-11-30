@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isMountpoint, projectEnvironmentMissingNoop, ensureProjectRuntimeEnvSymlink, projectRuntimeAclPlan, projectRuntimeHostUid, projectRuntimeSubuidRange, projectRuntimeStaleUidAclEntries, projectDirectoryAclIsSafe, resolveProjectServicePaths, validateSharedMysqlQuotaSize } from './vps-sandbox-quota-helper.mjs';
+import { isMountpoint, projectEnvironmentMissingNoop, ensureProjectRuntimeEnvSymlink, ensureProjectServiceMountpoints, projectRuntimeAclPlan, projectRuntimeHostUid, projectRuntimeSubuidRange, projectRuntimeStaleUidAclEntries, projectDirectoryAclIsSafe, resolveProjectServicePaths, validateSharedMysqlQuotaSize } from './vps-sandbox-quota-helper.mjs';
 
 const repositoryId = 'deputy-proxy-vps-mcp';
 const releaseId = '134e5321-b4d7-4d4f-be92-ce56a984adaa';
@@ -237,6 +237,43 @@ describe('project runtime user namespace ACL identity', () => {
   });
 });
 
+
+
+describe('project-service bind mount targets', () => {
+  it('creates canonical release mountpoints and Laravel persistent storage directories idempotently', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'vps-project-mountpoints-'));
+    const release = path.join(root, 'release');
+    const storage = path.join(root, 'storage');
+    await fs.mkdir(release);
+    await fs.mkdir(storage);
+    const first = ensureProjectServiceMountpoints(release, storage);
+    expect(first).toEqual({
+      storage: path.join(release, 'storage'),
+      cache: path.join(release, 'bootstrap', 'cache'),
+      persistentStorage: storage,
+    });
+    for (const relative of ['storage', 'bootstrap/cache']) {
+      expect((await fs.stat(path.join(release, relative))).isDirectory()).toBe(true);
+    }
+    for (const relative of ['app', 'app/public', 'framework/cache/data', 'framework/sessions', 'framework/testing', 'framework/views', 'logs']) {
+      expect((await fs.stat(path.join(storage, relative))).isDirectory()).toBe(true);
+    }
+    expect(ensureProjectServiceMountpoints(release, storage)).toEqual(first);
+  });
+
+  it('rejects symlinked mountpoint parents rather than creating paths outside the release', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'vps-project-mountpoints-link-'));
+    const release = path.join(root, 'release');
+    const storage = path.join(root, 'storage');
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(release);
+    await fs.mkdir(storage);
+    await fs.mkdir(outside);
+    await fs.symlink(outside, path.join(release, 'bootstrap'));
+    expect(() => ensureProjectServiceMountpoints(release, storage)).toThrow('canonical real directory');
+    expect(await fs.readdir(outside)).toEqual([]);
+  });
+});
 
 describe('project runtime environment symlink', () => {
   it('creates the canonical symlink to the isolated tmpfs mount path', async () => {
