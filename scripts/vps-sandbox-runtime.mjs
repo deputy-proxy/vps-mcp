@@ -1509,7 +1509,8 @@ export function buildContainerCreateArgs({ id, workloadType, repositoryId, workt
       '--mount', 'type=bind,src=' + projectMounts.storage + ',dst=/app/storage,rw,nosuid,nodev',
       '--mount', 'type=bind,src=' + projectMounts.cache + ',dst=/app/bootstrap/cache,rw,nosuid,nodev',
       '--mount', 'type=bind,src=' + projectMounts.logs + ',dst=/app/storage/logs,rw,nosuid,nodev',
-      '--mount', 'type=bind,src=' + projectMounts.runtimeEnv + ',dst=/app/.env,ro,nosuid,nodev',
+      // /app is a read-only release mount; use the writable /tmp tmpfs as the file-mount parent.
+      '--mount', 'type=bind,src=' + projectMounts.runtimeEnv + ',dst=/tmp/vps-mcp-runtime.env,ro,nosuid,nodev',
       ...(projectMounts.mysqlSocket ? ['--mount', 'type=bind,src=' + projectMounts.mysqlSocket + ',dst=/run/mysql,ro,nosuid,nodev'] : []),
     ] : []),
     ...(executionMount ? ['--mount', `type=bind,src=${executionMount.path},dst=/run/vps-mcp-executions,rw`] : []),
@@ -1696,6 +1697,10 @@ async function verifyProjectServiceMounts(projectMounts, repositoryId, workloadI
   if (!legacy) {
     const runtimeEnvStat = await fs.lstat(projectMounts.runtimeEnv);
     assert(runtimeEnvStat.isFile() && !runtimeEnvStat.isSymbolicLink() && await fs.realpath(projectMounts.runtimeEnv) === projectMounts.runtimeEnv, 'Project runtime environment must be a canonical regular file');
+    const runtimeEnvLink = path.join(projectMounts.release, '.env');
+    const runtimeEnvLinkStat = await fs.lstat(runtimeEnvLink);
+    assert(runtimeEnvLinkStat.isSymbolicLink() && await fs.readlink(runtimeEnvLink) === '/tmp/vps-mcp-runtime.env',
+      'Project release .env must link to the isolated runtime environment mount');
   }
 }
 async function inspectProjectPod(repositoryId) {
@@ -1770,6 +1775,23 @@ async function ensureProjectPod(repositoryId) {
   }
 }
 
+export function isLegacyProjectRuntimeEnvMountContract(value, projectMounts) {
+  if (!value || typeof value !== 'object' || !Array.isArray(value.Mounts) || isLegacyProjectServiceMountLayout(projectMounts)) return false;
+  const expected = [
+    { source: projectMounts.release, destination: '/app', readWrite: false },
+    { source: projectMounts.storage, destination: '/app/storage', readWrite: true },
+    { source: projectMounts.cache, destination: '/app/bootstrap/cache', readWrite: true },
+    { source: projectMounts.logs, destination: '/app/storage/logs', readWrite: true },
+    { source: projectMounts.runtimeEnv, destination: '/app/.env', readWrite: false },
+    ...(projectMounts.mysqlSocket ? [{ source: projectMounts.mysqlSocket, destination: '/run/mysql', readWrite: false }] : []),
+  ];
+  const hostConfigBinds = value.Mounts.filter((mount) => mount.Type === 'bind'
+    && !['/etc/hosts', '/etc/hostname', '/etc/resolv.conf'].includes(mount.Destination));
+  return hostConfigBinds.length === expected.length && expected.every((item) => hostConfigBinds.some((mount) =>
+    mount.Source === item.source && mount.Destination === item.destination && mount.RW === item.readWrite
+      && Array.isArray(mount.Options) && mount.Options.includes('nosuid') && mount.Options.includes('nodev')));
+}
+
 export function validateProjectServiceContainerMounts(value, projectMounts) {
   assert(value && typeof value === 'object' && Array.isArray(value.Mounts), 'Project-service inspection is missing its mount inventory');
   const expected = [
@@ -1780,7 +1802,7 @@ export function validateProjectServiceContainerMounts(value, projectMounts) {
   ];
   const legacy = isLegacyProjectServiceMountLayout(projectMounts);
   assert(legacy || (projectMounts.runtimeConfig !== undefined && projectMounts.runtimeEnv !== undefined), 'Project-service runtime configuration mounts are incomplete');
-  if (!legacy) expected.push({ source: projectMounts.runtimeEnv, destination: '/app/.env', readWrite: false });
+  if (!legacy) expected.push({ source: projectMounts.runtimeEnv, destination: '/tmp/vps-mcp-runtime.env', readWrite: false });
   if (projectMounts.mysqlSocket) expected.push({ source: projectMounts.mysqlSocket, destination: '/run/mysql', readWrite: false });
   const allowedBindDestinations = new Set([...expected.map((mount) => mount.destination), '/etc/hosts', '/etc/hostname', '/etc/resolv.conf']);
   const bindMounts = value.Mounts.filter((mount) => mount.Type === 'bind');
@@ -1790,6 +1812,8 @@ export function validateProjectServiceContainerMounts(value, projectMounts) {
   for (const mount of expected) {
     const actual = projectBindMounts.find((item) => item.Source === mount.source && item.Destination === mount.destination);
     assert(actual && actual.RW === mount.readWrite, 'Project service bind mount does not match its canonical read/write contract');
+    assert(Array.isArray(actual.Options) && actual.Options.includes('nosuid') && actual.Options.includes('nodev'),
+      'Project service bind mount must enforce nosuid and nodev');
   }
   return { verified: true, count: expected.length };
 }
@@ -3165,7 +3189,7 @@ export function projectServiceHealthProbeCommand() {
 $socket = @fsockopen('127.0.0.1', 9000, $errno, $errstr, 2);
 if (!is_resource($socket)) { fwrite(STDERR, 'PHP-FPM TCP health check failed'); exit(1); }
 fclose($socket);
-$env = @parse_ini_file('/app/.env', false, INI_SCANNER_RAW);
+$env = @parse_ini_file('/tmp/vps-mcp-runtime.env', false, INI_SCANNER_RAW);
 if (!is_array($env)) { fwrite(STDERR, 'Project runtime configuration is unreadable'); exit(1); }
 if (($env['DB_CONNECTION'] ?? '') === 'mysql') {
   try { $dsn = !empty($env['DB_SOCKET']) ? 'mysql:unix_socket=' . $env['DB_SOCKET'] . ';dbname=' . ($env['DB_DATABASE'] ?? '') : 'mysql:host=127.0.0.1;port=3306;dbname=' . ($env['DB_DATABASE'] ?? 'app'); $pdo = new PDO($dsn, $env['DB_USERNAME'] ?? '', $env['DB_PASSWORD'] ?? '', [PDO::ATTR_TIMEOUT => 2]); $pdo->query('SELECT 1'); }
@@ -3249,6 +3273,65 @@ async function verifyProjectServiceCgroupV2Limits(runtimeId, resources) {
   return validateProjectServiceCgroupV2Limits({ memoryMax: memoryMax.trim(), memorySwapMax: memorySwapMax.trim(), cpuMax: cpuMax.trim(), pidsMax: pidsMax.trim() }, resources);
 }
 
+async function reconcileProjectServiceRuntimeEnvMount(record, projectMounts, runtimeId) {
+  const inspectedResult = await runPodman(['inspect', '--format', '{{json .}}', runtimeId]);
+  let member;
+  try { member = JSON.parse(inspectedResult.stdout.trim()); } catch { throw new Error('Podman returned invalid project-service mount migration inspection JSON'); }
+  if (!isLegacyProjectRuntimeEnvMountContract(member, projectMounts)) {
+    await verifyProjectServicePod(record, runtimeId);
+    return runtimeId;
+  }
+
+  const state = member.State?.Status;
+  if (state === 'running') {
+    await writeRecord({ ...record, runtimeId, status: 'running', desiredState: 'running', updatedAt: new Date().toISOString() });
+    throw new Error('Project-service uses the legacy /app/.env mount and must be stopped before its runtime environment mount can be migrated');
+  }
+  assert(['created', 'exited'].includes(state), 'Legacy project-service runtime environment mount has an unknown state; operator review is required');
+  assert(record.podName === projectPodName(record.repositoryId), 'Legacy project-service pod identity does not match its repository');
+  const pod = await inspectProjectPod(record.repositoryId);
+  validateProjectPodMemberInspection(member, pod);
+  assert(member.Config?.Image === record.image && member.Config?.User === '10001:10001',
+    'Legacy project-service image or application identity does not match its durable record');
+  assert(member.Config?.Labels?.['io.cr8or.vps-mcp.workload'] === record.id
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.repository'] === record.repositoryId
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.type'] === 'project-service'
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.environment'] === record.environmentId
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.profile'] === record.profileId
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.profile-version'] === String(record.profileVersion)
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.image-digest'] === record.image.slice(record.image.lastIndexOf('@') + 1)
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.release'] === record.releaseId
+    && member.Config?.Labels?.['io.cr8or.vps-mcp.pod'] === record.podName,
+  'Legacy project-service labels do not match its durable environment identity');
+  validateProjectServiceContainerSecurity(member, record.restartPolicy);
+  const command = Array.isArray(member.Config?.Cmd) ? member.Config.Cmd : undefined;
+  assert(commandFingerprint(command) === record.commandFingerprint,
+    'Legacy project-service command does not match its durable workload fingerprint');
+
+  try {
+    await runPodman(['rm', runtimeId], 60_000);
+  } catch (error) {
+    await writeRecord({ ...record, runtimeId, status: 'error', error: ('Legacy project-service container could not be removed for safe mount migration: ' + (error instanceof Error ? error.message : 'remove failed')).slice(0, 500), updatedAt: new Date().toISOString() });
+    throw error;
+  }
+  await writeRecord({ ...record, runtimeId: null, status: 'error', error: 'Recreating stopped project-service container for the isolated runtime environment mount contract', updatedAt: new Date().toISOString() });
+  const recreated = await createWorkload({
+    operation: 'container.create', workloadId: record.id, workloadType: 'project-service', repositoryId: record.repositoryId,
+    environmentId: record.environmentId, profileId: record.profileId, profileVersion: record.profileVersion,
+    dependencies: record.dependencies ?? [], releaseId: record.releaseId, projectMounts, image: record.image,
+    resources: record.resources, reservationResources: record.reservationResources ?? record.resources,
+    restartPolicy: record.restartPolicy, command, network: 'none', podName: record.podName, readOnlyRootfs: true,
+  });
+  assert(recreated.runtimeId, 'Project-service runtime container was not recreated during mount migration');
+  await verifyProjectServiceRestartPolicy(recreated, recreated.runtimeId);
+  await verifyProjectServicePod(recreated, recreated.runtimeId);
+  await appendAudit('project-service.runtime-env-mount-migrated', {
+    workloadId: record.id, repositoryId: record.repositoryId, previousRuntimeId: runtimeId,
+    runtimeId: recreated.runtimeId, previousDestination: '/app/.env', destination: '/tmp/vps-mcp-runtime.env',
+  });
+  return recreated.runtimeId;
+}
+
 async function startProjectServiceWorkload(workloadId) {
   const initialRecord = await readRecord(workloadId);
   assert(initialRecord.workloadType === 'project-service' && initialRecord.status !== 'removed', 'Project-service operation cannot target a removed or task workload');
@@ -3260,9 +3343,9 @@ async function startProjectServiceWorkload(workloadId) {
   assert(resourceReservationMatches(reservation, record.reservationResources ?? record.resources), 'Project-service aggregate resource reservation is missing or does not match the workload');
   const projectMounts = await stageProjectServiceMounts(record.repositoryId, record.id, record.releaseId, Boolean(record.projectMounts.mysqlSocket));
   await verifyProjectServiceMounts(projectMounts, record.repositoryId, record.id);
-  const existingRuntimeId = record.runtimeId ?? await resolveRuntimeId(record);
-  assert(existingRuntimeId, 'Project-service runtime container is missing; operator review is required');
-  await verifyProjectServicePod(record, existingRuntimeId);
+  const initialRuntimeId = record.runtimeId ?? await resolveRuntimeId(record);
+  assert(initialRuntimeId, 'Project-service runtime container is missing; operator review is required');
+  const existingRuntimeId = await reconcileProjectServiceRuntimeEnvMount(record, projectMounts, initialRuntimeId);
 
   const dependencies = record.dependencies ?? [];
   const dependencyResults = [];

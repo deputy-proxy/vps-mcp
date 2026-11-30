@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, projectServiceCgroupTarget, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceRecoveryFailureRecord, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, hasExactlyOneCanonicalProjectServiceMountSource, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity, sharedProjectDatabaseRecordPath, safeError } from './vps-sandbox-runtime.mjs';
+import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, projectServiceCgroupTarget, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceRecoveryFailureRecord, projectServiceMountLayout, isLegacyProjectServiceMountLayout, isLegacyProjectRuntimeEnvMountContract, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, hasExactlyOneCanonicalProjectServiceMountSource, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity, sharedProjectDatabaseRecordPath, safeError } from './vps-sandbox-runtime.mjs';
 import { resourceReservationMatches } from './resource-governance.mjs';
 import { projectPodName } from './project-pod.mjs';
 import { projectDependencyWorkloadId } from './project-dependency.mjs';
@@ -81,20 +81,26 @@ describe('project-service container mount contract', () => {
   const root = '/var/lib/vps-sandbox-mounts/projects/repo/workload';
   const mounts = { release: `${root}/release`, storage: `${root}/storage`, cache: `${root}/cache`, logs: `${root}/logs`, runtimeConfig: `${root}/runtime-config`, runtimeEnv: `${root}/runtime-config/runtime.env` };
   const inspected = { Mounts: [
-    { Type: 'bind', Source: mounts.release, Destination: '/app', RW: false },
-    { Type: 'bind', Source: mounts.storage, Destination: '/app/storage', RW: true },
-    { Type: 'bind', Source: mounts.cache, Destination: '/app/bootstrap/cache', RW: true },
-    { Type: 'bind', Source: mounts.logs, Destination: '/app/storage/logs', RW: true },
-    { Type: 'bind', Source: mounts.runtimeEnv, Destination: '/app/.env', RW: false },
+    { Type: 'bind', Source: mounts.release, Destination: '/app', RW: false, Options: ['nosuid', 'nodev', 'rbind'] },
+    { Type: 'bind', Source: mounts.storage, Destination: '/app/storage', RW: true, Options: ['nosuid', 'nodev', 'rbind'] },
+    { Type: 'bind', Source: mounts.cache, Destination: '/app/bootstrap/cache', RW: true, Options: ['nosuid', 'nodev', 'rbind'] },
+    { Type: 'bind', Source: mounts.logs, Destination: '/app/storage/logs', RW: true, Options: ['nosuid', 'nodev', 'rbind'] },
+    { Type: 'bind', Source: mounts.runtimeEnv, Destination: '/tmp/vps-mcp-runtime.env', RW: false, Options: ['nosuid', 'nodev', 'rbind'] },
   ] };
   it('accepts only the canonical read-only release and runtime config plus writable data mounts', () => {
     expect(validateProjectServiceContainerMounts(inspected, mounts)).toEqual({ verified: true, count: 5 });
   });
+  it('recognizes only the exact stopped-container legacy runtime environment mount layout', () => {
+    const legacy = { Mounts: inspected.Mounts.map((mount) => mount.Destination === '/tmp/vps-mcp-runtime.env' ? { ...mount, Destination: '/app/.env' } : mount) };
+    expect(isLegacyProjectRuntimeEnvMountContract(legacy, mounts)).toBe(true);
+    expect(isLegacyProjectRuntimeEnvMountContract({ Mounts: [...legacy.Mounts, { Type: 'bind', Source: '/etc/shadow', Destination: '/run/shadow', RW: false, Options: ['nosuid', 'nodev', 'rbind'] }] }, mounts)).toBe(false);
+    expect(isLegacyProjectRuntimeEnvMountContract({ Mounts: legacy.Mounts.map((mount) => mount.Destination === '/app/.env' ? { ...mount, RW: true, Options: ['nosuid', 'nodev', 'rbind'] } : mount) }, mounts)).toBe(false);
+  });
   it('accepts only a read-only shared MySQL Unix-socket directory mount when declared', () => {
     const shared = { ...mounts, mysqlSocket: `${root}/mysql-socket` };
-    const value = { Mounts: [...inspected.Mounts, { Type: 'bind', Source: shared.mysqlSocket, Destination: '/run/mysql', RW: false }] };
+    const value = { Mounts: [...inspected.Mounts, { Type: 'bind', Source: shared.mysqlSocket, Destination: '/run/mysql', RW: false, Options: ['nosuid', 'nodev', 'rbind'] }] };
     expect(validateProjectServiceContainerMounts(value, shared)).toEqual({ verified: true, count: 6 });
-    expect(() => validateProjectServiceContainerMounts({ Mounts: [...inspected.Mounts, { Type: 'bind', Source: shared.mysqlSocket, Destination: '/run/mysql', RW: true }] }, shared)).toThrow('read/write contract');
+    expect(() => validateProjectServiceContainerMounts({ Mounts: [...inspected.Mounts, { Type: 'bind', Source: shared.mysqlSocket, Destination: '/run/mysql', RW: true, Options: ['nosuid', 'nodev', 'rbind'] }] }, shared)).toThrow('read/write contract');
   });
 
   it('accepts the exact four-mount legacy layout without inventing a runtime config mount', () => {
@@ -108,8 +114,8 @@ describe('project-service container mount contract', () => {
     expect(() => validateProjectServiceContainerMounts({ Mounts: inspected.Mounts }, legacy)).toThrow('unexpected');
   });
   it('rejects unexpected host mounts and writable application configuration', () => {
-    expect(() => validateProjectServiceContainerMounts({ Mounts: [...inspected.Mounts, { Type: 'bind', Source: '/etc/shadow', Destination: '/run/shadow', RW: false }] }, mounts)).toThrow('unexpected host bind mount');
-    expect(() => validateProjectServiceContainerMounts({ Mounts: inspected.Mounts.map((mount) => mount.Destination === '/app/.env' ? { ...mount, RW: true } : mount) }, mounts)).toThrow('canonical read/write contract');
+    expect(() => validateProjectServiceContainerMounts({ Mounts: [...inspected.Mounts, { Type: 'bind', Source: '/etc/shadow', Destination: '/run/shadow', RW: false, Options: ['nosuid', 'nodev', 'rbind'] }] }, mounts)).toThrow('unexpected host bind mount');
+    expect(() => validateProjectServiceContainerMounts({ Mounts: inspected.Mounts.map((mount) => mount.Destination === '/tmp/vps-mcp-runtime.env' ? { ...mount, RW: true, Options: ['nosuid', 'nodev', 'rbind'] } : mount) }, mounts)).toThrow('canonical read/write contract');
   });
 });
 
@@ -749,6 +755,7 @@ describe('rootless workload lifecycle isolation', () => {
     expect(args).toContain('type=bind,src=' + base + '/storage,dst=/app/storage,rw,nosuid,nodev');
     expect(args).toContain('type=bind,src=' + base + '/cache,dst=/app/bootstrap/cache,rw,nosuid,nodev');
     expect(args).toContain('type=bind,src=' + base + '/logs,dst=/app/storage/logs,rw,nosuid,nodev');
+    expect(args).toContain('type=bind,src=' + base + '/runtime.env,dst=/tmp/vps-mcp-runtime.env,ro,nosuid,nodev');
     // The dedicated logs bind intentionally overlays the storage bind. Keep
     // the parent mount first so the nested target exists before Podman applies it.
     const storageMountIndex = args.indexOf('type=bind,src=' + base + '/storage,dst=/app/storage,rw,nosuid,nodev');

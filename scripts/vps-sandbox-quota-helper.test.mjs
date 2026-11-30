@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isMountpoint, projectEnvironmentMissingNoop, projectRuntimeAclPlan, resolveProjectServicePaths, validateSharedMysqlQuotaSize } from './vps-sandbox-quota-helper.mjs';
+import { isMountpoint, projectEnvironmentMissingNoop, ensureProjectRuntimeEnvSymlink, projectRuntimeAclPlan, projectRuntimeHostUid, resolveProjectServicePaths, validateSharedMysqlQuotaSize } from './vps-sandbox-quota-helper.mjs';
 
 const repositoryId = 'deputy-proxy-vps-mcp';
 const releaseId = '134e5321-b4d7-4d4f-be92-ce56a984adaa';
@@ -177,5 +177,56 @@ describe('shared MySQL disk quota bounds', () => {
     expect(() => validateSharedMysqlQuotaSize(127)).toThrow('between 128 and 102400');
     expect(() => validateSharedMysqlQuotaSize(102401)).toThrow('between 128 and 102400');
     expect(() => validateSharedMysqlQuotaSize(20480.5)).toThrow('between 128 and 102400');
+  });
+});
+
+
+describe('project runtime user namespace ACL identity', () => {
+  it('maps the configured project container UID through the vps-sandbox subordinate UID range', () => {
+    expect(projectRuntimeHostUid('vps-sandbox:165536:65536\n')).toBe(175537);
+  });
+
+  it('rejects missing, duplicate, malformed and insufficient subordinate UID ranges', () => {
+    expect(() => projectRuntimeHostUid('other:165536:65536\n')).toThrow('exactly one subordinate UID range');
+    expect(() => projectRuntimeHostUid('vps-sandbox:165536:65536\nvps-sandbox:231072:65536\n')).toThrow('exactly one subordinate UID range');
+    expect(() => projectRuntimeHostUid('vps-sandbox:not-a-number:65536\n')).toThrow('does not cover');
+    expect(() => projectRuntimeHostUid('vps-sandbox:165536:10000\n')).toThrow('does not cover');
+  });
+
+  it('rejects invalid container UIDs', () => {
+    expect(() => projectRuntimeHostUid('vps-sandbox:165536:65536\n', -1)).toThrow('container UID is invalid');
+  });
+});
+
+
+describe('project runtime environment symlink', () => {
+  it('creates the canonical symlink to the isolated tmpfs mount path', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'vps-project-env-target-'));
+    const release = path.join(root, 'release');
+    await fs.mkdir(release);
+    const result = ensureProjectRuntimeEnvSymlink(release);
+    expect(result.created).toBe(true);
+    expect(await fs.readlink(result.path)).toBe('/tmp/vps-mcp-runtime.env');
+  });
+
+  it('converts an existing empty placeholder file and is idempotent', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'vps-project-env-target-'));
+    const release = path.join(root, 'release');
+    await fs.mkdir(release);
+    await fs.writeFile(path.join(release, '.env'), '');
+    expect(ensureProjectRuntimeEnvSymlink(release).created).toBe(true);
+    expect(ensureProjectRuntimeEnvSymlink(release).created).toBe(false);
+    expect(await fs.readlink(path.join(release, '.env'))).toBe('/tmp/vps-mcp-runtime.env');
+  });
+
+  it('rejects non-empty .env files and non-canonical symlinks', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'vps-project-env-target-'));
+    const release = path.join(root, 'release');
+    await fs.mkdir(release);
+    await fs.writeFile(path.join(release, '.env'), 'APP_KEY=not-allowed');
+    expect(() => ensureProjectRuntimeEnvSymlink(release)).toThrow('empty regular file');
+    await fs.rm(path.join(release, '.env'));
+    await fs.symlink('/etc/passwd', path.join(release, '.env'));
+    expect(() => ensureProjectRuntimeEnvSymlink(release)).toThrow('does not target the isolated runtime environment mount');
   });
 });
