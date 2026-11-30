@@ -1849,7 +1849,8 @@ async function inspectProjectPodForMigration(repositoryId) {
 
 function projectPodRequiresMigration(pod) {
   return pod.cgroupParent !== 'vps.slice'
-    || pod.sharedNamespaces.length !== 1 || pod.sharedNamespaces[0] !== 'net';
+    || pod.sharedNamespaces.length !== 2
+    || !pod.sharedNamespaces.includes('net') || !pod.sharedNamespaces.includes('user');
 }
 
 async function assertProjectPodMembersAccounted(repositoryId, records) {
