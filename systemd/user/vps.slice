@@ -1,5 +1,0 @@
-[Slice]
-CPUAccounting=yes
-MemoryAccounting=yes
-TasksAccounting=yes
-CPUWeight=100

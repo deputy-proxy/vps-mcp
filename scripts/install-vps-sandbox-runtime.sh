@@ -157,9 +157,9 @@ else
   echo "Preserving existing ${RUNTIME_ENV}; inspect its D-Bus and workspace-root values manually."
 fi
 
-# Podman uses the vps-sandbox user manager for cgroup v2 workload scopes.
-# Intermediate slices expose CPU to children; the leaf applies aggregate
-# limits derived from the same resource budget used by runtime admission.
+# Podman rootless systemd cgroup path construction expects its configured parent
+# to be a direct child of user@UID.service. vps.slice is that direct parent.
+# Its aggregate ceilings also cover legacy workloads in nested child slices.
 read_runtime_setting() {
   local key="$1" value
   value="$(sed -n "s/^${key}=//p" "${RUNTIME_ENV}" | tail -n 1)"
@@ -182,24 +182,31 @@ done
 CPU_QUOTA="$(awk -v milli="$GLOBAL_CPU_MILLI" 'BEGIN { printf "%g", milli / 10 }')%"
 USER_UNIT_DIR="/var/lib/vps-sandbox/.config/systemd/user"
 install -d -o root -g root -m 0755 "$USER_UNIT_DIR"
-install -o root -g root -m 0644 "$REPO_DIR/systemd/user/vps.slice" "$USER_UNIT_DIR/vps.slice"
-install -o root -g root -m 0644 "$REPO_DIR/systemd/user/vps-sandbox.slice" "$USER_UNIT_DIR/vps-sandbox.slice"
-workload_slice_tmp_dir="$(mktemp -d)"
-workload_slice_tmp="${workload_slice_tmp_dir}/vps-sandbox-workloads.slice"
+slice_tmp_dir="$(mktemp -d)"
+vps_slice_tmp="${slice_tmp_dir}/vps.slice"
+workload_slice_tmp="${slice_tmp_dir}/vps-sandbox-workloads.slice"
+sed \
+  -e "s/@@CPU_QUOTA@@/${CPU_QUOTA}/g" \
+  -e "s/@@MEMORY_MAX@@/${GLOBAL_MEMORY_MIB}M/g" \
+  -e "s/@@GLOBAL_PIDS@@/${GLOBAL_PIDS}/g" \
+  "$REPO_DIR/systemd/user/vps.slice.in" > "$vps_slice_tmp"
 sed \
   -e "s/@@CPU_QUOTA@@/${CPU_QUOTA}/g" \
   -e "s/@@MEMORY_MAX@@/${GLOBAL_MEMORY_MIB}M/g" \
   -e "s/@@GLOBAL_PIDS@@/${GLOBAL_PIDS}/g" \
   "$REPO_DIR/systemd/user/vps-sandbox-workloads.slice.in" > "$workload_slice_tmp"
-systemd-analyze verify "$USER_UNIT_DIR/vps.slice" "$USER_UNIT_DIR/vps-sandbox.slice" "$workload_slice_tmp"
+systemd-analyze verify "$vps_slice_tmp" "$REPO_DIR/systemd/user/vps-sandbox.slice" "$workload_slice_tmp"
+install -o root -g root -m 0644 "$vps_slice_tmp" "$USER_UNIT_DIR/vps.slice"
+install -o root -g root -m 0644 "$REPO_DIR/systemd/user/vps-sandbox.slice" "$USER_UNIT_DIR/vps-sandbox.slice"
 install -o root -g root -m 0644 "$workload_slice_tmp" "$USER_UNIT_DIR/vps-sandbox-workloads.slice"
-rm -rf "$workload_slice_tmp_dir"
+rm -rf "$slice_tmp_dir"
 install -d -o root -g root -m 0755 "$USER_UNIT_DIR/default.target.wants"
 ln -sfn ../vps-sandbox-workloads.slice "$USER_UNIT_DIR/default.target.wants/vps-sandbox-workloads.slice"
 sudo -u vps-sandbox -H env HOME=/var/lib/vps-sandbox XDG_RUNTIME_DIR="/run/user/${UID_VALUE}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${UID_VALUE}/bus" systemctl --user daemon-reload
-sudo -u vps-sandbox -H env HOME=/var/lib/vps-sandbox XDG_RUNTIME_DIR="/run/user/${UID_VALUE}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${UID_VALUE}/bus" systemctl --user set-property --runtime vps.slice CPUWeight=100
+sudo -u vps-sandbox -H env HOME=/var/lib/vps-sandbox XDG_RUNTIME_DIR="/run/user/${UID_VALUE}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${UID_VALUE}/bus" systemctl --user set-property --runtime vps.slice CPUWeight=100 "CPUQuota=${CPU_QUOTA}" "MemoryMax=${GLOBAL_MEMORY_MIB}M" "TasksMax=${GLOBAL_PIDS}"
 sudo -u vps-sandbox -H env HOME=/var/lib/vps-sandbox XDG_RUNTIME_DIR="/run/user/${UID_VALUE}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${UID_VALUE}/bus" systemctl --user set-property --runtime vps-sandbox.slice CPUWeight=100
 sudo -u vps-sandbox -H env HOME=/var/lib/vps-sandbox XDG_RUNTIME_DIR="/run/user/${UID_VALUE}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${UID_VALUE}/bus" systemctl --user set-property --runtime vps-sandbox-workloads.slice "CPUQuota=${CPU_QUOTA}" "MemoryMax=${GLOBAL_MEMORY_MIB}M" "TasksMax=${GLOBAL_PIDS}"
+sudo -u vps-sandbox -H env HOME=/var/lib/vps-sandbox XDG_RUNTIME_DIR="/run/user/${UID_VALUE}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${UID_VALUE}/bus" systemctl --user start vps.slice
 sudo -u vps-sandbox -H env HOME=/var/lib/vps-sandbox XDG_RUNTIME_DIR="/run/user/${UID_VALUE}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${UID_VALUE}/bus" systemctl --user start vps-sandbox-workloads.slice
 printf 'Dedicated workload slice: CPU=%s, memory=%s MiB, PIDs=%s\n' "$GLOBAL_CPU_MILLI" "$GLOBAL_MEMORY_MIB" "$GLOBAL_PIDS"
 
