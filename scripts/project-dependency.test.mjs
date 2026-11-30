@@ -9,6 +9,7 @@ import {
   buildProjectDependencyCreateArgs,
   dependencyHealthCommand,
   dependencyStagingPaths,
+  projectDependencyInspectionExpectation,
   projectDependencyWorkloadId,
   selectProjectDependencyAcceptanceProjects,
   validateProjectDependencyDeclaration,
@@ -32,6 +33,18 @@ describe('project dependency creation policy', () => {
 });
 
 describe('project dependency runtime contract', () => {
+  it('passes the registered immutable image reference into runtime inspection validation', () => {
+    const record = {
+      id: mysqlId, repositoryId, dependency: 'mysql',
+      image: APPROVED_PROJECT_DEPENDENCY_IMAGES[0],
+    };
+    const pod = { id: 'a'.repeat(64), infraContainerId: 'b'.repeat(64) };
+    expect(projectDependencyInspectionExpectation(record, 'c'.repeat(64), pod)).toEqual({
+      runtimeId: 'c'.repeat(64), workloadId: mysqlId, repositoryId,
+      dependency: 'mysql', image: APPROVED_PROJECT_DEPENDENCY_IMAGES[0],
+      podId: pod.id, infraContainerId: pod.infraContainerId,
+    });
+  });
   it('separates container-mounted secret files from host-only initialization credentials', () => {
     expect(DEPENDENCIES.mysql.secretFiles).toEqual(['mysql-root-password', 'mysql-root.cnf']);
     expect(DEPENDENCIES.mysql.hostSecretFiles).toContain('initialize.sql');
