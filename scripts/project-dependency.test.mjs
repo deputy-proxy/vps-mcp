@@ -98,6 +98,7 @@ describe('project dependency runtime contract', () => {
     expect(args).not.toContain('--publish');
     expect(args).not.toContain('--network=host');
     expect(args).not.toContain('--user');
+    expect(args.some((arg) => arg.startsWith('--userns'))).toBe(false);
   });
 
   it('fails closed for unpinned images, wrong mounts, wrong pod and over-reservation', () => {

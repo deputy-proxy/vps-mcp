@@ -16,6 +16,7 @@ export function buildProjectPodCreateArgs(repositoryId) {
   return [
     'pod', 'create', '--name', name,
     '--network=none', '--share=net', '--infra=true', '--restart=unless-stopped',
+    '--userns=keep-id:uid=65532,gid=65532',
     '--label', `${LABEL_MANAGED}=true`,
     '--label', `${LABEL_REPOSITORY}=${repositoryId}`,
     '--label', `${LABEL_NETWORK_POLICY}=project-private-no-egress`,

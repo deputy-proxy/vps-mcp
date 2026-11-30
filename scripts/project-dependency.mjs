@@ -134,7 +134,6 @@ export function buildProjectDependencyCreateArgs(input) {
     '--restart', restartPolicy,
     ...buildProjectPodMemberArgs(input.podName),
     '--http-proxy=false', '--read-only', '--cap-drop=ALL',
-    '--userns=keep-id:uid=65532,gid=65532',
     '--security-opt=no-new-privileges', '--security-opt=seccomp=/usr/share/containers/seccomp.json',
     '--pids-limit', String(resources.pids), '--memory', `${resources.memoryMiB}m`, `--memory-swap=${resources.memoryMiB}m`,
     '--cpus', String(resources.cpuMilli / 1000), '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
