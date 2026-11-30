@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 
 process.env.MCP_AUTH_TOKEN ??= "test-only-token-that-is-long-enough-for-vps-mcp";
-const { createOAuthAuthenticator, extractGrantedScopes, hasRequiredScopes, resolveJwksUrl } = await import("./security.js");
+const { createOAuthAuthenticator, extractGrantedScopes, hasRequiredScopes, resolveJwksUrl, resolveAdminClientId, isAdminClientAllowed } = await import("./security.js");
 
 describe("hasRequiredScopes", () => {
   it("accepts any valid token when no resource scopes are configured", () => {
@@ -99,7 +99,7 @@ describe("OAuth authentication middleware", () => {
     key?: Awaited<ReturnType<typeof generateKeyPair>>["privateKey"];
   } = {}) {
     const now = Math.floor(Date.now() / 1000);
-    return new SignJWT({ scope: overrides.scope ?? "mcp", client_id: "test-client" })
+    return new SignJWT({ scope: overrides.scope ?? "mcp", client_id: "test-client", sub: "test-user" })
       .setProtectedHeader({ alg: "RS256", kid: "valid-key" })
       .setIssuer(overrides.issuer ?? issuer)
       .setAudience(overrides.audience ?? audience)
@@ -121,12 +121,13 @@ describe("OAuth authentication middleware", () => {
       { issuer, audience, scopes: requiredScopes, publicUrl },
       async () => validKeySet,
     ), (request, response) => {
-      const auth = (request as typeof request & { auth?: { clientId: string; scopes: string[]; expiresAt?: number } }).auth;
+      const auth = (request as typeof request & { auth?: { clientId: string; scopes: string[]; expiresAt?: number; extra?: Record<string, unknown> } }).auth;
       response.status(200).json({
         authenticated: true,
         clientId: auth?.clientId,
         scopes: auth?.scopes,
         expiresAt: auth?.expiresAt,
+        subject: auth?.extra?.subject,
       });
     });
     app.get("/unavailable", createOAuthAuthenticator(
@@ -155,7 +156,7 @@ describe("OAuth authentication middleware", () => {
   it("accepts a valid signed JWT with the required issuer, audience and scopes", async () => {
     const response = await request("/protected", await token());
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ authenticated: true, clientId: "test-client", scopes: ["mcp"], expiresAt: expect.any(Number) });
+    expect(await response.json()).toEqual({ authenticated: true, clientId: "test-client", scopes: ["mcp"], expiresAt: expect.any(Number), subject: "test-user" });
   });
   it("rejects a missing bearer token and advertises protected-resource metadata", async () => {
     const response = await request("/protected");
@@ -189,5 +190,26 @@ describe("OAuth authentication middleware", () => {
   });
   it("returns 503 when the JWKS/discovery resolver is unavailable", async () => {
     expect((await request("/unavailable", await token())).status).toBe(503);
+  });
+});
+
+
+describe("privileged MCP client allowlist", () => {
+  it("requires an exact OAuth client ID match", () => {
+    expect(resolveAdminClientId("oauth", "client-123")).toBe("client-123");
+    expect(isAdminClientAllowed("oauth", "client-123", "user-123", ["client-123"], ["user-123"])).toBe(true);
+    expect(isAdminClientAllowed("oauth", "client-123", "user-456", ["client-123"], ["user-123"])).toBe(false);
+    expect(isAdminClientAllowed("oauth", "client-123", undefined, ["client-123"], ["user-123"])).toBe(false);
+    expect(isAdminClientAllowed("oauth", "client-456", "user-123", ["client-123"], ["user-123"])).toBe(false);
+    expect(resolveAdminClientId("oauth", "unknown")).toBeUndefined();
+  });
+  it("requires explicit opt-in for the shared bearer-token identity", () => {
+    expect(resolveAdminClientId("token")).toBe("token-authenticated");
+    expect(isAdminClientAllowed("token", undefined, undefined, [], [])).toBe(false);
+    expect(isAdminClientAllowed("token", undefined, undefined, ["token-authenticated"], [])).toBe(true);
+  });
+  it("never authorizes callers in unauthenticated mode", () => {
+    expect(resolveAdminClientId("none")).toBeUndefined();
+    expect(isAdminClientAllowed("none", undefined, undefined, ["token-authenticated"], [])).toBe(false);
   });
 });

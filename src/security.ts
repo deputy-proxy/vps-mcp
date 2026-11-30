@@ -29,6 +29,24 @@ export function hasRequiredScopes(payload: object, requiredScopes: string[]): bo
   return requiredScopes.every((scope) => grantedScopes.includes(scope));
 }
 
+export function resolveAdminClientId(authMode: string, authenticatedClientId?: string): string | undefined {
+  if (authenticatedClientId && authenticatedClientId !== "unknown") return authenticatedClientId;
+  return authMode === "token" ? "token-authenticated" : undefined;
+}
+
+export function isAdminClientAllowed(
+  authMode: string,
+  authenticatedClientId: string | undefined,
+  authenticatedSubject: string | undefined,
+  allowedClientIds: string[],
+  allowedSubjects: string[],
+): boolean {
+  const clientId = resolveAdminClientId(authMode, authenticatedClientId);
+  if (!clientId || !allowedClientIds.includes(clientId)) return false;
+  if (authMode === "token") return true;
+  return Boolean(authenticatedSubject && allowedSubjects.includes(authenticatedSubject));
+}
+
 export async function resolveJwksUrl(issuer: string | URL, explicitJwksUrl?: URL, fetcher: typeof fetch = fetch): Promise<URL> {
   if (explicitJwksUrl) return explicitJwksUrl;
   const issuerIdentifier = issuer.toString();
@@ -96,6 +114,7 @@ export function createOAuthAuthenticator(options: OAuthOptions, resolveKeys: Jwk
           : typeof payload.azp === "string" ? payload.azp : "unknown",
         scopes: extractGrantedScopes(payload),
         ...(typeof payload.exp === "number" ? { expiresAt: payload.exp } : {}),
+        ...(typeof payload.sub === "string" ? { extra: { subject: payload.sub } } : {}),
       };
       (request as Request & { auth?: AuthInfo }).auth = authInfo;
       next();

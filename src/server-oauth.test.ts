@@ -16,6 +16,8 @@ process.env.OAUTH_SUPPORTED_SCOPES = "vps:admin";
 delete process.env.VPS_SERVICE_PROFILE_PROMOTION_ENABLED;
 process.env.MCP_DATA_DIR = temporaryDirectory;
 process.env.MCP_ALLOWED_ROOTS = temporaryDirectory;
+process.env.MCP_ADMIN_ALLOWED_CLIENT_IDS = "";
+process.env.MCP_ADMIN_ALLOWED_SUBJECTS = "";
 
 const { createHttpServer } = await import("./server.js");
 
@@ -59,6 +61,7 @@ beforeAll(async () => {
         token: authorization.slice("Bearer ".length),
         clientId: "integration-test-client",
         scopes: authorization === "Bearer integration-test-admin-token" ? ["mcp", "vps:admin"] : ["mcp"],
+        extra: { subject: "integration-test-user" },
       };
       (req as Request & { auth?: AuthInfo }).auth = authInfo;
       next();
@@ -137,7 +140,7 @@ describe("server-level OAuth boundary", () => {
     const listed = await request("tools/list", 3, {}, "integration-test-token");
     expect(listed.status).toBe(200);
     const tools = parseSse(await listed.text()).result.tools ?? [];
-    expect(tools).toHaveLength(68);
+    expect(tools).toHaveLength(71);
     for (const tool of tools) {
       expect(tool).not.toHaveProperty("_meta.securitySchemes");
     }
@@ -151,6 +154,18 @@ describe("server-level OAuth boundary", () => {
     expect(response.status).toBe(200);
     const payload = parseSse(await response.text());
     expect(payload.result).toBeDefined();
+  });
+
+  it("exposes the verified OAuth subject for explicit administrator allowlisting", async () => {
+    const response = await request("tools/call", 12, { name: "admin.status", arguments: {} }, "integration-test-token");
+    expect(response.status).toBe(200);
+    const payload = parseSse(await response.text());
+    expect(JSON.parse(payload.result.content?.[0]?.text ?? "{}")).toMatchObject({
+      callerClientId: "integration-test-client",
+      callerSubject: "integration-test-user",
+      callerAuthorized: false,
+      authMode: "oauth",
+    });
   });
 
   it("rejects profile promotion when an authenticated caller lacks vps:admin", async () => {

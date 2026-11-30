@@ -27,8 +27,14 @@ Keep the AuthKit resource indicator, `MCP_PUBLIC_URL`, and `OAUTH_AUDIENCE` iden
 
 ## Important authorization boundary
 
-The current server applies one authentication boundary to every MCP request. It does not map users, organizations, roles or scopes to individual tools. Any user who completes AuthKit authorization and receives a token for this resource can access the complete tool set, including shell execution and filesystem writes, within the operating-system and configured-root restrictions of the service account.
+The general MCP toolset still shares one authentication boundary and does not map users, organizations, roles or scopes to individual ordinary tools. Any user who completes AuthKit authorization and receives a token for this resource can access ordinary tools, including unprivileged shell execution and filesystem writes, within the operating-system and configured-root restrictions of the service account.
 
-The standard OIDC scopes do not change that permission level. Do not treat `openid`, `profile`, `email` or `offline_access` as administrative authorization scopes.
+The new root-equivalent administrative tools are an exception: they require both the verified OAuth client ID and verified user subject to match the explicit `MCP_ADMIN_ALLOWED_CLIENT_IDS` and `MCP_ADMIN_ALLOWED_SUBJECTS` allowlists. This does not change authorization for the other tools.
 
-If access must differ by user or organization, implement a separate authorization layer based on verified token identity and an authoritative role/permission source. Do not merely add an arbitrary string to `OAUTH_REQUIRED_SCOPES`.
+The standard OIDC scopes do not change those permission levels. Do not treat `openid`, `profile`, `email` or `offline_access` as administrative authorization scopes. Do not merely add an arbitrary string to `OAUTH_REQUIRED_SCOPES`.
+
+## Separate root-equivalent administrative tools
+
+The root-equivalent admin tools do not rely on a custom `vps:admin` scope because the current AuthKit CIMD/DCR configuration cannot assign that scope per client. Instead, the MCP server checks the verified OAuth `clientId` against the exact `MCP_ADMIN_ALLOWED_CLIENT_IDS` and `MCP_ADMIN_ALLOWED_SUBJECTS` environment allowlists. Both the verified OAuth client ID and user subject must match. `admin.status` reports the caller's client ID, user subject and whether that exact identity is allowlisted. Only allowlist that exact ChatGPT connector client. In bearer-token mode, `token-authenticated` may be allowlisted, which grants the tools to every holder of the shared bearer token. The unauthenticated mode cannot authorize privileged tools.
+
+This client allowlist is a separate authorization layer, not a replacement for the user's per-command approval. See [privileged agent administration](docs/operations/privileged-agent-access.md) for the prepare/review/execute workflow and its limitations.

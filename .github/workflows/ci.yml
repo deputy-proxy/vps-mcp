@@ -34,6 +34,7 @@ jobs:
       - run: node --check scripts/rootless-runtime-preflight.mjs
       - run: node --check scripts/vps-sandboxctl.mjs
       - run: node --check scripts/vps-sandboxctl-broker.mjs
+      - run: node --check scripts/vps-mcp-admin-broker.mjs
       - run: node --check scripts/rootless-runtime-acceptance.mjs
       - run: node --check scripts/recover-project-services.mjs
       - run: node --check scripts/vps-sandbox-runtime.mjs
@@ -54,6 +55,11 @@ jobs:
       - run: bash -n scripts/provision-production-deploy-access.sh
       - run: bash -n scripts/provision-rootless-podman.sh
       - run: bash -n scripts/install-vps-sandboxctl.sh
+      - run: bash -n scripts/install-vps-mcp-admin.sh
+      - run: bash -n scripts/disable-vps-mcp-admin.sh
+      - run: bash -n scripts/enable-vps-mcp-admin.sh
+      - run: bash -n scripts/uninstall-vps-mcp-admin.sh
+      - run: systemd-analyze verify systemd/vps-mcp-admin-broker.socket systemd/vps-mcp-admin-broker.service
       - run: bash -n runtime/laravel-php/smoke-test.sh
       - run: bash -n scripts/project-dependency-smoke-test.sh
       - run: npm run typecheck
