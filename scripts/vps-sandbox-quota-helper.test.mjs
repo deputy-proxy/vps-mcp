@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isMountpoint, projectEnvironmentMissingNoop, ensureProjectRuntimeEnvSymlink, projectRuntimeAclPlan, projectRuntimeHostUid, projectRuntimeSubuidRange, projectRuntimeStaleUidAclEntries, projectDirectoryAclIsSafe, resolveProjectServicePaths, validateSharedMysqlQuotaSize } from './vps-sandbox-quota-helper.mjs';
+import { isMountpoint, projectEnvironmentMissingNoop, ensureProjectRuntimeEnvSymlink, projectRuntimeAclPlan, projectRuntimeHostUid, projectRuntimeSubuidRange, projectRuntimeStaleUidAclEntries, projectDirectoryAclIsSafe, projectServiceMountpointPlan, resolveProjectServicePaths, validateSharedMysqlQuotaSize } from './vps-sandbox-quota-helper.mjs';
 
 const repositoryId = 'deputy-proxy-vps-mcp';
 const releaseId = '134e5321-b4d7-4d4f-be92-ce56a984adaa';
@@ -79,6 +79,22 @@ describe('retirement after prior environment-root removal', () => {
     expect(projectEnvironmentMissingNoop(repositoryId, '134e5321-b4d7-4d4f-be92-ce56a984adaa', {
       roots: [{ root: projectRoot, owner: 'vps-mcp' }], stagingRoot: path.join(root, 'staging'), isMountpoint: () => false,
     })).toBe(false);
+  });
+});
+
+describe('project service mountpoint plan', () => {
+  it('places nested bind-mount targets in the release and persistent storage trees', () => {
+    expect(projectServiceMountpointPlan('/project/releases/release-id', '/project/storage')).toEqual({
+      releaseStorage: '/project/releases/release-id/storage',
+      releaseBootstrap: '/project/releases/release-id/bootstrap',
+      releaseCache: '/project/releases/release-id/bootstrap/cache',
+      storageLogs: '/project/storage/logs',
+    });
+  });
+
+  it('rejects relative project mountpoint roots', () => {
+    expect(() => projectServiceMountpointPlan('release', '/project/storage')).toThrow('absolute paths');
+    expect(() => projectServiceMountpointPlan('/project/release', 'storage')).toThrow('absolute paths');
   });
 });
 
