@@ -7,6 +7,7 @@ const LABEL_REPOSITORY = 'io.cr8or.vps-mcp.repository';
 const LABEL_NETWORK_POLICY = 'io.cr8or.vps-mcp.network-policy';
 const PROJECT_POD_SHARED_NAMESPACES = ['net', 'user'];
 const PROJECT_POD_USERNS_MODE = 'keep-id:uid=65532,gid=65532';
+const PROJECT_POD_UID = 65532;
 
 export function projectPodName(repositoryId) {
   if (typeof repositoryId !== 'string' || !REPOSITORY_ID.test(repositoryId)) throw new Error('Invalid project pod repository identity');
@@ -30,6 +31,61 @@ function onePod(value) {
   const parsed = Array.isArray(value) ? value[0] : value;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Podman returned invalid project pod inspection data');
   return parsed;
+}
+
+function parseIdMappings(value) {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 64) return null;
+  const mappings = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string') return null;
+    const parts = entry.split(':');
+    if (parts.length !== 3 || parts.some((part) => !/^\d+$/.test(part))) return null;
+    const [containerStart, hostStart, size] = parts.map(Number);
+    if (![containerStart, hostStart, size].every(Number.isSafeInteger) || size < 1
+      || containerStart + size > Number.MAX_SAFE_INTEGER || hostStart + size > Number.MAX_SAFE_INTEGER) return null;
+    mappings.push({ containerStart, hostStart, size });
+  }
+  for (let index = 0; index < mappings.length; index += 1) {
+    for (let other = index + 1; other < mappings.length; other += 1) {
+      const left = mappings[index];
+      const right = mappings[other];
+      const containerOverlap = left.containerStart < right.containerStart + right.size
+        && right.containerStart < left.containerStart + left.size;
+      const hostOverlap = left.hostStart < right.hostStart + right.size
+        && right.hostStart < left.hostStart + left.size;
+      if (containerOverlap || hostOverlap) return null;
+    }
+  }
+  return mappings;
+}
+
+function mappingForContainerId(mappings, containerId) {
+  const matches = mappings.filter((mapping) => containerId >= mapping.containerStart
+    && containerId < mapping.containerStart + mapping.size);
+  if (matches.length !== 1) return null;
+  const mapping = matches[0];
+  return {
+    hostId: mapping.hostStart + containerId - mapping.containerStart,
+    size: mapping.size,
+  };
+}
+
+function hasProjectScopedKeepIdUserNamespace(hostConfig) {
+  // Podman 4.9 reports `private` for a pod infra container even when the pod
+  // was created with keep-id. The effective IDMappings are the authoritative
+  // evidence that the project UID/GID maps to the rootless caller.
+  if (!['private', PROJECT_POD_USERNS_MODE].includes(hostConfig?.UsernsMode)) return false;
+  const uidMappings = parseIdMappings(hostConfig.IDMappings?.UidMap);
+  const gidMappings = parseIdMappings(hostConfig.IDMappings?.GidMap);
+  if (!uidMappings || !gidMappings) return false;
+  const uidRoot = mappingForContainerId(uidMappings, 0);
+  const gidRoot = mappingForContainerId(gidMappings, 0);
+  const uidProject = mappingForContainerId(uidMappings, PROJECT_POD_UID);
+  const gidProject = mappingForContainerId(gidMappings, PROJECT_POD_UID);
+  return uidRoot !== null && uidRoot.hostId !== 0
+    && gidRoot !== null && gidRoot.hostId !== 0
+    && uidProject?.hostId === 0 && uidProject.size === 1
+    && gidProject?.hostId === 0 && gidProject.size === 1;
 }
 
 export function summarizeProjectPodInspection(value) {
@@ -85,6 +141,7 @@ export function summarizeProjectPodInfraInspection(value) {
     isInfra: infra.IsInfra === true,
     networkMode: typeof infra.HostConfig?.NetworkMode === 'string' ? infra.HostConfig.NetworkMode.slice(0, 128) : null,
     usernsMode: typeof infra.HostConfig?.UsernsMode === 'string' ? infra.HostConfig.UsernsMode.slice(0, 128) : null,
+    projectScopedKeepId: hasProjectScopedKeepIdUserNamespace(infra.HostConfig),
     publishedPortCount,
   };
 }
@@ -224,8 +281,8 @@ export function validateProjectPodInfraInspection(value, pod) {
     throw new Error('Project pod infrastructure container identity does not match the pod');
   }
   if (infra.HostConfig?.NetworkMode !== 'none') throw new Error('Project pod infrastructure container must use network=none');
-  if (infra.HostConfig?.UsernsMode !== PROJECT_POD_USERNS_MODE) {
-    throw new Error('Project pod infrastructure container must use the approved project-scoped keep-id user namespace');
+  if (!hasProjectScopedKeepIdUserNamespace(infra.HostConfig)) {
+    throw new Error('Project pod infrastructure container must use private project-scoped keep-id UID/GID mappings');
   }
   const bindings = infra.HostConfig?.PortBindings;
   if (bindings && Object.values(bindings).some((items) => Array.isArray(items) && items.length > 0)) {

@@ -29,6 +29,11 @@ const pod = {
   RestartPolicy: 'unless-stopped', State: 'Created', Containers: [],
 };
 
+const projectKeepIdMappings = {
+  UidMap: ['0:1:65532', '65532:0:1', '65533:65533:4'],
+  GidMap: ['0:1:65532', '65532:0:1', '65533:65533:4'],
+};
+
 describe('project-private Podman pod contract', () => {
   it('installs the pod policy module alongside the runtime service', () => {
     const installer = fs.readFileSync(path.join(process.cwd(), 'scripts/install-vps-sandbox-runtime.sh'), 'utf8');
@@ -125,10 +130,10 @@ describe('project-private Podman pod contract', () => {
   it('summarizes infra inspection without exposing unrelated container configuration', () => {
     expect(summarizeProjectPodInfraInspection({
       Id: 'b'.repeat(64), Pod: 'a'.repeat(64), IsInfra: true,
-      HostConfig: { NetworkMode: 'none', UsernsMode: 'keep-id:uid=65532,gid=65532', PortBindings: {}, Env: ['SECRET=value'] },
+      HostConfig: { NetworkMode: 'none', UsernsMode: 'private', IDMappings: projectKeepIdMappings, PortBindings: {}, Env: ['SECRET=value'] },
     })).toEqual({
       id: 'b'.repeat(64), podId: 'a'.repeat(64), isInfra: true,
-      networkMode: 'none', usernsMode: 'keep-id:uid=65532,gid=65532', publishedPortCount: 0,
+      networkMode: 'none', usernsMode: 'private', projectScopedKeepId: true, publishedPortCount: 0,
     });
   });
 
@@ -209,20 +214,38 @@ describe('project-private Podman pod contract', () => {
     expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: 'c'.repeat(64) }] }, repositoryId)).toThrow('still contains workload containers');
   });
 
-  it('verifies the infra container has no network or published ports', () => {
+  it('verifies the infra container uses the private project-scoped keep-id mapping', () => {
     const verifiedPod = validateProjectPodInspection(pod, repositoryId);
     expect(validateProjectPodInfraInspection({
       Id: pod.InfraContainerID, Pod: pod.Id, IsInfra: true,
-      HostConfig: { NetworkMode: 'none', UsernsMode: 'keep-id:uid=65532,gid=65532', PortBindings: {} },
+      HostConfig: { NetworkMode: 'none', UsernsMode: 'private', IDMappings: projectKeepIdMappings, PortBindings: {} },
     }, verifiedPod)).toBe(true);
     expect(() => validateProjectPodInfraInspection({
       Id: pod.InfraContainerID, Pod: pod.Id, IsInfra: true,
-      HostConfig: { NetworkMode: 'host', PortBindings: {} },
+      HostConfig: { NetworkMode: 'host', UsernsMode: 'private', IDMappings: projectKeepIdMappings, PortBindings: {} },
     }, verifiedPod)).toThrow('network=none');
     expect(() => validateProjectPodInfraInspection({
       Id: pod.InfraContainerID, Pod: pod.Id, IsInfra: true,
-      HostConfig: { NetworkMode: 'none', UsernsMode: 'host', PortBindings: {} },
-    }, verifiedPod)).toThrow('project-scoped keep-id user namespace');
+      HostConfig: { NetworkMode: 'none', UsernsMode: 'host', IDMappings: projectKeepIdMappings, PortBindings: {} },
+    }, verifiedPod)).toThrow('private project-scoped keep-id UID/GID mappings');
+    expect(() => validateProjectPodInfraInspection({
+      Id: pod.InfraContainerID, Pod: pod.Id, IsInfra: true,
+      HostConfig: { NetworkMode: 'none', UsernsMode: 'private', IDMappings: {
+        UidMap: ['0:1:65536'], GidMap: projectKeepIdMappings.GidMap,
+      }, PortBindings: {} },
+    }, verifiedPod)).toThrow('private project-scoped keep-id UID/GID mappings');
+    expect(() => validateProjectPodInfraInspection({
+      Id: pod.InfraContainerID, Pod: pod.Id, IsInfra: true,
+      HostConfig: { NetworkMode: 'none', UsernsMode: 'private', IDMappings: {
+        UidMap: ['0:0:65536'], GidMap: projectKeepIdMappings.GidMap,
+      }, PortBindings: {} },
+    }, verifiedPod)).toThrow('private project-scoped keep-id UID/GID mappings');
+    expect(() => validateProjectPodInfraInspection({
+      Id: pod.InfraContainerID, Pod: pod.Id, IsInfra: true,
+      HostConfig: { NetworkMode: 'none', UsernsMode: 'private', IDMappings: {
+        UidMap: ['0:1:65532', '65532:0:2', '65533:65533:4'], GidMap: projectKeepIdMappings.GidMap,
+      }, PortBindings: {} },
+    }, verifiedPod)).toThrow('private project-scoped keep-id UID/GID mappings');
   });
 
   it('adds project workloads to the pod without overriding its network namespace', () => {
