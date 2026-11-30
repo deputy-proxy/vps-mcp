@@ -17,33 +17,46 @@ const run=(cmd,args,timeout=30000)=>execFileSync(cmd,args,{encoding:'utf8',stdio
 export function isMountpoint(target, execFile=execFileSync){try{execFile('/usr/bin/mountpoint',['-q',target],{stdio:'ignore',timeout:5000});return true;}catch(e){if(e.status===1||e.status===32)return false;throw e;}}
 // Project containers run as UID 10001 inside Podman's rootless user namespace.
 // Host ACLs must target its subordinate-ID mapping, not the vps-sandbox host UID.
-export function projectRuntimeHostUid(subuidRecords,containerUid=PROJECT_RUNTIME_UID){
- if(!Number.isInteger(containerUid)||containerUid<0)throw Error('Project runtime container UID is invalid');
+export function projectRuntimeSubuidRange(subuidRecords){
  const matches=String(subuidRecords).split(/\r?\n/).map((line)=>line.trim()).filter(Boolean).map((line)=>line.split(':')).filter(([name])=>name==='vps-sandbox');
  if(matches.length!==1||matches[0].length!==3)throw Error('vps-sandbox must have exactly one subordinate UID range');
  const start=Number(matches[0][1]);const count=Number(matches[0][2]);
- if(!Number.isSafeInteger(start)||start<1||!Number.isSafeInteger(count)||count<=containerUid)throw Error('vps-sandbox subordinate UID range does not cover the project runtime UID');
- return start+containerUid;
+ if(!Number.isSafeInteger(start)||start<1||!Number.isSafeInteger(count)||count<1||!Number.isSafeInteger(start+count))throw Error('vps-sandbox subordinate UID range does not cover the project runtime UID');
+ return {start,count,end:start+count};
 }
+export function projectRuntimeHostUid(subuidRecords,containerUid=PROJECT_RUNTIME_UID){
+ if(!Number.isInteger(containerUid)||containerUid<0)throw Error('Project runtime container UID is invalid');
+ const range=projectRuntimeSubuidRange(subuidRecords);
+ if(containerUid>=range.count)throw Error('vps-sandbox subordinate UID range does not cover the project runtime UID');
+ return range.start+containerUid;
+}
+export function projectRuntimeStaleUidAclEntries(aclText,range,keepUid=null){
+ const matches=String(aclText).split(/\r?\n/).map((line)=>/^(?:default:)?user:(\d+):/.exec(line)).filter(Boolean);
+ return [...new Set(matches.map((match)=>Number(match[1])).filter((uid)=>Number.isSafeInteger(uid)&&uid>=range.start&&uid<range.end&&uid!==keepUid))].sort((a,b)=>a-b);
+}
+export function projectDirectoryAclIsSafe(aclText){
+ const lines=String(aclText).split(/\r?\n/);
+ const required=['group::','other::'];
+ for(const prefix of required){if(!lines.some((line)=>line.startsWith(prefix)))return false;}
+ return lines.every((line)=>{
+  if(!/^(?:default:)?(?:group:|other:)/.test(line))return true;
+  const permissions=line.slice(line.lastIndexOf(':')+1);
+  return !permissions.includes('w');
+ });
+}
+function projectRuntimeSubuidRangeFromSystem(){return projectRuntimeSubuidRange(fs.readFileSync('/etc/subuid','utf8'));}
 function projectRuntimeHostUidFromSystem(){return projectRuntimeHostUid(fs.readFileSync('/etc/subuid','utf8'));}
 function grantSharedMysqlSocketTraversal(){
  const runtimeUid=projectRuntimeHostUidFromSystem();
+ reconcileProjectRuntimeAclTree(sharedMysqlSocketRoot,runtimeUid);
  run('/usr/bin/setfacl',['-m','u:'+runtimeUid+':--x',sharedMysqlSocketRoot]);
  const acl=run('/usr/bin/getfacl',['-cp',sharedMysqlSocketRoot]);
  if(!acl.split(/\r?\n/).includes('user:'+runtimeUid+':--x'))throw Error('Shared MySQL socket directory does not grant the mapped application UID traversal-only access');
 }
 // Keep the runtime manager's access and grant the mapped non-root app UID read-only access.
 function reconcileProjectRuntimeEnvironmentAccess(runtimeEnv){
- const records=fs.readFileSync('/etc/subuid','utf8');
- const hostUid=projectRuntimeHostUid(records);
- const range=records.split(/\r?\n/).map((item)=>item.trim().split(':')).find(([name])=>name==='vps-sandbox');
- const acl=run('/usr/bin/getfacl',['-cp',runtimeEnv]);
- for(const line of acl.split(/\r?\n/)){
-  const match=/^user:(\d+):/.exec(line);
-  if(!match)continue;
-  const uid=Number(match[1]);
-  if(range&&uid>=Number(range[1])&&uid<Number(range[1])+Number(range[2])&&uid!==hostUid)run('/usr/bin/setfacl',['-x','u:'+uid,runtimeEnv]);
- }
+ const hostUid=projectRuntimeHostUidFromSystem();
+ reconcileProjectRuntimeAclTree(runtimeEnv,hostUid);
  run('/usr/bin/setfacl',['-m','u:'+hostUid+':r--',runtimeEnv]);
  const verified=run('/usr/bin/getfacl',['-cp',runtimeEnv]);
  if(!verified.split(/\r?\n/).includes('user:'+hostUid+':r--'))throw Error('Project runtime environment ACL does not grant the mapped application UID read access');
@@ -281,7 +294,7 @@ function assertProjectEnvironmentOwnership(sources,repositoryId){
  ]){
   const stat=fs.lstatSync(directory);
   if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(directory)!==directory)throw Error(label+' is not a canonical real directory');
-  if(stat.uid!==expectedUid||(stat.mode&0o022)!==0)throw Error(label+' has unexpected ownership or world-writable permissions');
+  if(stat.uid!==expectedUid||(stat.mode&0o002)!==0||!projectDirectoryAclIsSafe(run('/usr/bin/getfacl',['-cp',directory])))throw Error(label+' has unexpected ownership or unsafe group/other ACL permissions');
  }
 }
 
@@ -309,9 +322,19 @@ export function ensureProjectRuntimeEnvSymlink(release){
  try{fs.lchownSync(target,releaseStat.uid,releaseStat.gid);}catch(error){fs.unlinkSync(target);throw error;}
  return {path:target,created:true};
 }
+function revokeMappedUidAclTree(directory,uid){
+ const checks='if /usr/bin/getfacl -cp \"$p\" | /usr/bin/grep -q \"^user:'+uid+':\"; then /usr/bin/setfacl -x u:'+uid+' \"$p\"; fi; if [ -d \"$p\" ] && /usr/bin/getfacl -cp \"$p\" | /usr/bin/grep -q \"^default:user:'+uid+':\"; then /usr/bin/setfacl -x d:u:'+uid+' \"$p\"; fi;';
+ run('/usr/bin/find',[directory,'-xdev','(','-type','f','-o','-type','d',')','-exec','/bin/sh','-c','for p do '+checks+' done','sh','{}','+'],120000);
+}
+function reconcileProjectRuntimeAclTree(directory,keepUid){
+ const range=projectRuntimeSubuidRangeFromSystem();
+ const acl=run('/usr/bin/getfacl',['-cp',directory]);
+ for(const uid of projectRuntimeStaleUidAclEntries(acl,range,keepUid))revokeMappedUidAclTree(directory,uid);
+}
 function grantProjectRuntimeAccess(repositoryId,releaseId){
  const plan=projectRuntimeAclPlan(repositoryId,releaseId);
  const runtimeUid=projectRuntimeHostUidFromSystem();
+ for(const directory of [...plan.readOnly,...plan.writable])reconcileProjectRuntimeAclTree(directory,runtimeUid);
  for(const directory of plan.readOnly)run('/usr/bin/setfacl',['-R','-m','u:vps-sandbox:rX','-m','u:'+runtimeUid+':rX',directory],120000);
  for(const directory of plan.writable){
   run('/usr/bin/setfacl',['-R','-m','u:vps-sandbox:rwX','-m','u:'+runtimeUid+':rwX',directory],120000);
@@ -327,11 +350,13 @@ function revokeAclTree(directory,defaultAcl,runtimeUid){
 }
 function revokeProjectRuntimeAccess(repositoryId,releaseId){
  const plan=projectRuntimeAclPlan(repositoryId,releaseId);
+ const sources=resolveProjectServicePaths(repositoryId,releaseId);
  const runtimeUid=projectRuntimeHostUidFromSystem();
+ for(const directory of [...plan.readOnly,...plan.writable])reconcileProjectRuntimeAclTree(directory,null);
  for(const directory of [...plan.readOnly,...plan.writable])revokeAclTree(directory,false,runtimeUid);
  for(const directory of plan.writable)revokeAclTree(directory,true,runtimeUid);
- const runtimeEnv=path.join(resolveProjectServicePaths(repositoryId,releaseId).runtimeConfig,'runtime.env');
- try{const stat=fs.lstatSync(runtimeEnv);if(stat.isFile()&&!stat.isSymbolicLink())run('/usr/bin/setfacl',['-x','u:'+runtimeUid,runtimeEnv]);}catch(error){if(error.code!=='ENOENT')throw error;}
+ const runtimeEnv=path.join(sources.runtimeConfig,'runtime.env');
+ try{const stat=fs.lstatSync(runtimeEnv);if(stat.isFile()&&!stat.isSymbolicLink())reconcileProjectRuntimeAclTree(runtimeEnv,null);}catch(error){if(error.code!=='ENOENT')throw error;}
 }
 function ensureProjectStagingDirectory(target,sandboxGid){
  fs.mkdirSync(target,{recursive:true,mode:0o750});

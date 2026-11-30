@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isMountpoint, projectEnvironmentMissingNoop, ensureProjectRuntimeEnvSymlink, projectRuntimeAclPlan, projectRuntimeHostUid, resolveProjectServicePaths, validateSharedMysqlQuotaSize } from './vps-sandbox-quota-helper.mjs';
+import { isMountpoint, projectEnvironmentMissingNoop, ensureProjectRuntimeEnvSymlink, projectRuntimeAclPlan, projectRuntimeHostUid, projectRuntimeSubuidRange, projectRuntimeStaleUidAclEntries, projectDirectoryAclIsSafe, resolveProjectServicePaths, validateSharedMysqlQuotaSize } from './vps-sandbox-quota-helper.mjs';
 
 const repositoryId = 'deputy-proxy-vps-mcp';
 const releaseId = '134e5321-b4d7-4d4f-be92-ce56a984adaa';
@@ -195,6 +195,45 @@ describe('project runtime user namespace ACL identity', () => {
 
   it('rejects invalid container UIDs', () => {
     expect(() => projectRuntimeHostUid('vps-sandbox:165536:65536\n', -1)).toThrow('container UID is invalid');
+  });
+
+  it('returns the exact subordinate UID range used for ACL reconciliation', () => {
+    expect(projectRuntimeSubuidRange('other:100000:65536\nvps-sandbox:165536:65536\n')).toEqual({ start: 165536, count: 65536, end: 231072 });
+  });
+
+  it('identifies stale mapped UIDs in access and default ACL entries', () => {
+    const acl = [
+      'user::rwx',
+      'user:175536:rwx',
+      'user:175537:rwx',
+      'group::---',
+      'mask::rwx',
+      'other::---',
+      'default:user::rwx',
+      'default:user:175536:rwx',
+      'default:user:175537:rwx',
+      'default:group::---',
+      'default:mask::rwx',
+      'default:other::---',
+    ].join('\n');
+    const range = { start: 165536, end: 231072 };
+    expect(projectRuntimeStaleUidAclEntries(acl, range, 175537)).toEqual([175536]);
+    expect(projectRuntimeStaleUidAclEntries(acl, range, null)).toEqual([175536, 175537]);
+  });
+
+  it('checks group and other ACL entries rather than mistaking the ACL mask for group access', () => {
+    const safeAcl = [
+      'user::rwx', 'user:175537:rwx', 'group::---', 'mask::rwx', 'other::---',
+      'default:user::rwx', 'default:user:175537:rwx', 'default:group::---', 'default:mask::rwx', 'default:other::---',
+    ].join('\n');
+    expect(projectDirectoryAclIsSafe(safeAcl)).toBe(true);
+    expect(projectDirectoryAclIsSafe(safeAcl.replace('group::---', 'group::rwx'))).toBe(false);
+    expect(projectDirectoryAclIsSafe(safeAcl.replace('other::---', 'other::rwx'))).toBe(false);
+    expect(projectDirectoryAclIsSafe(safeAcl.replace('default:group::---', 'default:group::rwx'))).toBe(false);
+    expect(projectDirectoryAclIsSafe(safeAcl.replace('default:other::---', 'default:other::rwx'))).toBe(false);
+    expect(projectDirectoryAclIsSafe(safeAcl.replace('group::---', 'group::---\ngroup:staff:rwx'))).toBe(false);
+    expect(projectDirectoryAclIsSafe('user::rwx\nother::---')).toBe(false);
+    expect(projectDirectoryAclIsSafe('user::rwx\ngroup::---')).toBe(false);
   });
 });
 
