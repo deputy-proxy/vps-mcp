@@ -35,12 +35,12 @@ describe('project dependency creation policy', () => {
 describe('project dependency runtime contract', () => {
   it('passes the registered immutable image reference into runtime inspection validation', () => {
     const record = {
-      id: mysqlId, repositoryId, dependency: 'mysql',
+      id: mysqlId, repositoryId, environmentId, dependency: 'mysql',
       image: APPROVED_PROJECT_DEPENDENCY_IMAGES[0],
     };
     const pod = { id: 'a'.repeat(64), infraContainerId: 'b'.repeat(64) };
     expect(projectDependencyInspectionExpectation(record, 'c'.repeat(64), pod)).toEqual({
-      runtimeId: 'c'.repeat(64), workloadId: mysqlId, repositoryId,
+      runtimeId: 'c'.repeat(64), workloadId: mysqlId, repositoryId, environmentId,
       dependency: 'mysql', image: APPROVED_PROJECT_DEPENDENCY_IMAGES[0],
       podId: pod.id, infraContainerId: pod.infraContainerId,
     });

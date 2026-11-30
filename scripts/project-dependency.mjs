@@ -151,7 +151,7 @@ export function buildProjectDependencyCreateArgs(input) {
 
 export function projectDependencyInspectionExpectation(record, runtimeId, pod) {
   return {
-    runtimeId, workloadId: record.id, repositoryId: record.repositoryId,
+    runtimeId, workloadId: record.id, repositoryId: record.repositoryId, environmentId: record.environmentId,
     dependency: record.dependency, image: record.image,
     podId: pod.id, infraContainerId: pod.infraContainerId,
   };
