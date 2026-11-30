@@ -51,6 +51,7 @@ describe('retirement after prior environment-root removal', () => {
     const projectRoot = path.join(root, 'environments');
     const stagingRoot = path.join(root, 'staging');
     const workloadId = '134e5321-b4d7-4d4f-be92-ce56a984adaa';
+    await fs.mkdir(projectRoot, { recursive: true });
     await fs.mkdir(path.join(stagingRoot, 'projects', repositoryId, workloadId), { recursive: true });
     expect(() => projectEnvironmentMissingNoop(repositoryId, workloadId, {
       roots: [{ root: projectRoot, owner: 'vps-mcp' }], stagingRoot, isMountpoint: () => false,
@@ -61,6 +62,7 @@ describe('retirement after prior environment-root removal', () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'vps-project-retire-'));
     const stagingRoot = path.join(root, 'staging');
     await fs.mkdir(stagingRoot, { recursive: true });
+    await fs.mkdir(path.join(root, 'environments'), { recursive: true });
     expect(() => projectEnvironmentMissingNoop(repositoryId, '134e5321-b4d7-4d4f-be92-ce56a984adaa', {
       roots: [{ root: path.join(root, 'environments'), owner: 'vps-mcp' }], stagingRoot, isMountpoint: () => true,
     })).toThrow('still a mountpoint');
