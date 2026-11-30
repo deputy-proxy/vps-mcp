@@ -1,0 +1,13 @@
+[Unit]
+Description=VPS MCP privileged administration socket
+
+[Socket]
+ListenStream=/run/vps-mcp-admin.sock
+SocketUser=root
+SocketGroup=vps-mcp-admin
+SocketMode=0660
+RemoveOnStop=yes
+Service=vps-mcp-admin-broker.service
+
+[Install]
+WantedBy=sockets.target

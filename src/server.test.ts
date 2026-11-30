@@ -130,13 +130,14 @@ describe("Streamable HTTP endpoint", () => {
     const dataLine = payload.split("\n").find((line) => line.startsWith("data: "));
     expect(dataLine).toBeDefined();
     const message = JSON.parse(dataLine!.slice(6)) as {
-      result: { tools: Array<{ name: string; annotations?: Record<string, unknown>; inputSchema?: Record<string, unknown> }> };
+      result: { tools: Array<{ name: string; description?: string; annotations?: Record<string, unknown>; inputSchema?: Record<string, unknown> }> };
     };
     const tools = new Map(message.result.tools.map((tool) => [tool.name, tool]));
-    expect(tools.size).toBe(68);
+    expect(tools.size).toBe(71);
 
     for (const name of [
       "system.health",
+      "admin.status",
       "system.info",
       "sandbox.execution.list",
       "sandbox.execution.status",
@@ -166,6 +167,7 @@ describe("Streamable HTTP endpoint", () => {
 
     for (const name of [
       "terminal.execute",
+      "admin.command.execute",
       "sandbox.execution.start",
       "filesystem.write",
       "sandbox.exec",
@@ -217,6 +219,10 @@ describe("Streamable HTTP endpoint", () => {
     for (const name of ["task-workspace.retain", "task-workspace.resume"]) {
       expect(tools.get(name)?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     }
+    expect(tools.get("admin.command.prepare")?.description).toContain("wait for explicit approval");
+    expect(tools.get("admin.command.execute")?.description).toContain("separate conversation turn");
+    expect(tools.get("admin.command.prepare")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+    expect(tools.get("admin.command.execute")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
     expect(tools.get("runtime.acceptance")?.annotations).toMatchObject({
       readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false,
     });
@@ -240,6 +246,27 @@ describe("Streamable HTTP endpoint", () => {
     expect(health.status).toBe("healthy");
     expect(health.version).toBe(VERSION);
     expect(health.dataDirectoryWritable).toBe(true);
+  });
+
+  it("reports the authenticated client identity and denies privileged commands without an explicit allowlist", async () => {
+    const statusResponse = await request("POST", rpc("tools/call", 10, { name: "admin.status", arguments: {} }), {
+      accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-03-26",
+    });
+    expect(statusResponse.status).toBe(200);
+    const statusPayload = await statusResponse.text();
+    const statusLine = statusPayload.split("\n").find((line) => line.startsWith("data: "));
+    const statusMessage = JSON.parse(statusLine!.slice(6)) as { result: { content: Array<{ text: string }> } };
+    expect(JSON.parse(statusMessage.result.content[0]!.text)).toMatchObject({ callerClientId: "token-authenticated", callerAuthorized: false });
+
+    const prepareResponse = await request("POST", rpc("tools/call", 11, { name: "admin.command.prepare", arguments: { command: "id" } }), {
+      accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-03-26",
+    });
+    expect(prepareResponse.status).toBe(200);
+    const preparePayload = await prepareResponse.text();
+    const prepareLine = preparePayload.split("\n").find((line) => line.startsWith("data: "));
+    const prepareMessage = JSON.parse(prepareLine!.slice(6)) as { result: { isError: boolean; content: Array<{ text: string }> } };
+    expect(prepareMessage.result.isError).toBe(true);
+    expect(JSON.parse(prepareMessage.result.content[0]!.text).error).toContain("MCP_ADMIN_ALLOWED_CLIENT_IDS");
   });
 
   it("validates task branch names and requires development as their base", async () => {
