@@ -149,6 +149,14 @@ export function buildProjectDependencyCreateArgs(input) {
   return args;
 }
 
+export function projectDependencyInspectionExpectation(record, runtimeId, pod) {
+  return {
+    runtimeId, workloadId: record.id, repositoryId: record.repositoryId,
+    dependency: record.dependency, image: record.image,
+    podId: pod.id, infraContainerId: pod.infraContainerId,
+  };
+}
+
 export function validateProjectDependencyInspection(value, expected) {
   const item = Array.isArray(value) ? value[0] : value;
   assert(item && typeof item === 'object' && !Array.isArray(item), 'Podman returned invalid dependency inspection data');
