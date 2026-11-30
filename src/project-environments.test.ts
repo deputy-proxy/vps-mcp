@@ -59,6 +59,7 @@ function dependencyRuntimeMocks() {
     inspectProjectDependencyWorkload: vi.fn(async (id: string) => ({ workloadId: id, health: { status: "healthy" as const, checkedAt: new Date().toISOString(), checks: ["dependency"] } })),
     stopProjectDependencyWorkload: vi.fn(async (id: string) => ({ workloadId: id, status: "stopped" })),
     removeProjectDependencyWorkload: vi.fn(async (input: { workloadId: string }) => ({ workloadId: input.workloadId, status: "removed" })),
+    cleanupProjectEnvironmentWorkloads: vi.fn(async () => ({ cleaned: true })),
   };
 }
 
@@ -767,7 +768,10 @@ it("retires an environment without reacquiring its held repository lock", async 
       reconciled: true,
     });
 
-    const result = await retireProjectEnvironment(repositoryId, dependencyRuntimeMocks() as never, true);
+    const runtime = dependencyRuntimeMocks();
+    const result = await retireProjectEnvironment(repositoryId, runtime as never, true);
+
+    expect(runtime.cleanupProjectEnvironmentWorkloads).toHaveBeenCalledWith(repositoryId);
 
     expect(result).toMatchObject({ retired: true, repositoryId, environmentId: registered.environment.id });
     await expect(fs.stat(registered.environment.rootPath)).rejects.toMatchObject({ code: "ENOENT" });

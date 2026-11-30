@@ -304,6 +304,7 @@ describe('sandbox runtime socket client', () => {
     await adapter.startProjectServiceWorkload(id);
     await adapter.stopProjectServiceWorkload(id);
     await adapter.removeProjectServiceWorkload({ workloadId: id, repositoryId: 'deputy-proxy-vps-mcp', releaseId: id });
+    await adapter.cleanupProjectEnvironmentWorkloads('deputy-proxy-vps-mcp');
     await adapter.reserveProjectResources({ repositoryId: 'deputy-proxy-vps-mcp', resources: { cpuMilli: 500, memoryMiB: 512, pids: 64, diskMiB: 4096 } });
     await adapter.releaseProjectResources('deputy-proxy-vps-mcp');
     expect(operations).toEqual([
@@ -313,6 +314,7 @@ describe('sandbox runtime socket client', () => {
       { operation: 'project-service.start', workloadId: id },
       { operation: 'project-service.stop', workloadId: id },
       { operation: 'project-service.remove', workloadId: id, repositoryId: 'deputy-proxy-vps-mcp', releaseId: id },
+      { operation: 'project-environment.workloads.cleanup', repositoryId: 'deputy-proxy-vps-mcp' },
       { operation: 'resource.reserve', repositoryId: 'deputy-proxy-vps-mcp', resources: { cpuMilli: 500, memoryMiB: 512, pids: 64, diskMiB: 4096 } },
       { operation: 'resource.release', repositoryId: 'deputy-proxy-vps-mcp' },
     ]);

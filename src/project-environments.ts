@@ -680,6 +680,10 @@ export async function retireProjectEnvironment(repositoryId: string, runtime: Sa
       throw new Error("Project environment must be successfully deprovisioned before it can be retired");
     }
     const profile = getServiceProfile(environment.profileId, environment.profileVersion);
+    // Runtime workload records can outlive the environment registry after a
+    // previous deprovision. Unstage their mounts while the approved root still
+    // exists; the runtime adapter refuses to clean non-removed workloads.
+    await runtime.cleanupProjectEnvironmentWorkloads(repositoryId);
     if (environment.sharedMysqlDatabaseStatus === "revoked"
       && environment.enabledDependencies.includes("mysql")
       && profile.dependencies.some((dependency) => dependency.name === "mysql" && dependency.scope === "shared")) {

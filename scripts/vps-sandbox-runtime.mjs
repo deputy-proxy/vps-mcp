@@ -50,7 +50,7 @@ const activeExecutionStarts = new Set();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IMAGE_DIGEST = /^[a-z0-9][a-z0-9._/:+-]{0,180}@sha256:[a-f0-9]{64}$/i;
 const REPOSITORY_ID = /^[a-z0-9][a-z0-9._-]{1,199}$/i;
-const OPERATIONS = new Set(['shared-mysql.ensure','shared-mysql.inspect','shared-mysql.stop','shared-mysql.recover','shared-mysql.project.prepare','shared-mysql.project.inspect','shared-mysql.project.provision','shared-mysql.project.revoke','shared-mysql.project.retire','image.inspect', 'image.pull', 'container.create', 'container.start', 'container.inspect', 'container.list', 'container.stop', 'container.remove', 'container.exec', 'container.logs', 'project-service.recover', 'project-dependency.prepare-secrets', 'project-dependency.create', 'project-dependency.inspect', 'project-dependency.start', 'project-dependency.stop', 'project-dependency.remove', 'project-dependency.recover', 'project-backup.create', 'project-backup.restore', 'project-service.create', 'project-service.inspect', 'project-service.start', 'project-service.stop', 'project-service.remove', 'dashboard.inventory', 'sandbox.exec', 'sandbox.fs.list', 'sandbox.fs.read', 'sandbox.fs.write', 'sandbox.execution.start', 'sandbox.execution.status', 'sandbox.execution.logs', 'sandbox.execution.cancel', 'sandbox.execution.list', 'resource.inspect', 'resource.reserve', 'resource.release', 'sandbox.retention.set', 'cleanup.preview', 'cleanup.run', 'cleanup.pause', 'workspace.write.begin', 'workspace.write.finish', 'audit.list']);
+const OPERATIONS = new Set(['shared-mysql.ensure','shared-mysql.inspect','shared-mysql.stop','shared-mysql.recover','shared-mysql.project.prepare','shared-mysql.project.inspect','shared-mysql.project.provision','shared-mysql.project.revoke','shared-mysql.project.retire','image.inspect', 'image.pull', 'container.create', 'container.start', 'container.inspect', 'container.list', 'container.stop', 'container.remove', 'container.exec', 'container.logs', 'project-service.recover', 'project-dependency.prepare-secrets', 'project-dependency.create', 'project-dependency.inspect', 'project-dependency.start', 'project-dependency.stop', 'project-dependency.remove', 'project-dependency.recover', 'project-backup.create', 'project-backup.restore', 'project-service.create', 'project-service.inspect', 'project-service.start', 'project-service.stop', 'project-service.remove', 'project-environment.workloads.cleanup', 'dashboard.inventory', 'sandbox.exec', 'sandbox.fs.list', 'sandbox.fs.read', 'sandbox.fs.write', 'sandbox.execution.start', 'sandbox.execution.status', 'sandbox.execution.logs', 'sandbox.execution.cancel', 'sandbox.execution.list', 'resource.inspect', 'resource.reserve', 'resource.release', 'sandbox.retention.set', 'cleanup.preview', 'cleanup.run', 'cleanup.pause', 'workspace.write.begin', 'workspace.write.finish', 'audit.list']);
 let operationQueue = Promise.resolve();
 const ACTIVE_STATES = new Set(['creating', 'created', 'starting', 'running', 'stopping', 'stopped', 'removing', 'error']);
 const KNOWN_WORKLOAD_STATES = new Set([...ACTIVE_STATES, 'removed', 'unknown']);
@@ -208,6 +208,7 @@ export function parseRuntimeRequest(raw) {
     'project-service.start': ['operation', 'workloadId'],
     'project-service.stop': ['operation', 'workloadId'],
     'project-service.remove': ['operation', 'workloadId', 'repositoryId', 'releaseId', 'sharedMysqlEnabled'],
+    'project-environment.workloads.cleanup': ['operation', 'repositoryId'],
     'sandbox.exec': ['operation', 'sandboxId', 'operationId', 'command', 'cwd', 'timeoutMs', 'maxOutputBytes', 'env'],
     'sandbox.fs.list': ['operation', 'sandboxId', 'path'],
     'sandbox.fs.read': ['operation', 'sandboxId', 'path'],
@@ -297,6 +298,7 @@ export function parseRuntimeRequest(raw) {
     }
   }
   if (['project-service.inspect','project-service.start','project-service.stop'].includes(request.operation)) safeId(request.workloadId);
+  if (request.operation === 'project-environment.workloads.cleanup') safeRepositoryId(request.repositoryId);
   if (request.operation === 'project-service.remove') {
     safeId(request.workloadId);
     safeRepositoryId(request.repositoryId);
@@ -3332,6 +3334,32 @@ async function stopProjectServiceWorkload(workloadId) {
   return { workload: stopped, stopped: true };
 }
 
+async function cleanupProjectEnvironmentWorkloads(repositoryId) {
+  safeRepositoryId(repositoryId);
+  const records = (await readWorkloadRecords()).filter((record) =>
+    ['project-service', 'project-dependency'].includes(record.workloadType) && record.repositoryId === repositoryId);
+  const active = records.filter((record) => record.status !== 'removed');
+  assert(active.length === 0,
+    'Cannot retire project environment while runtime workload records are not removed; deprovision and reconcile them first');
+
+  const dependencies = records.filter((record) => record.workloadType === 'project-dependency');
+  const services = records.filter((record) => record.workloadType === 'project-service');
+  for (const record of dependencies) {
+    assert(['mysql', 'redis'].includes(record.dependency), 'Project dependency record has an unsupported identity');
+    await removeProjectDependencyWorkload({ workloadId: record.id, repositoryId, dependency: record.dependency });
+  }
+  for (const record of services) {
+    assert(typeof record.releaseId === 'string' && record.projectMounts?.releaseId === record.releaseId,
+      'Removed project-service record has no matching persisted release identity; operator review required');
+    await removeProjectServiceWorkload({
+      workloadId: record.id, repositoryId, releaseId: record.releaseId,
+      sharedMysqlEnabled: record.dependencies?.some((dependency) => dependency.name === 'mysql' && dependency.scope === 'shared') === true,
+    });
+  }
+  await appendAudit('project-environment.workloads.cleaned', { repositoryId, dependencyCount: dependencies.length, serviceCount: services.length });
+  return { repositoryId, cleaned: true, dependencyCount: dependencies.length, serviceCount: services.length };
+}
+
 async function removeProjectServiceWorkload(request) {
   const { workloadId, repositoryId, releaseId } = request;
   const record = await readRecord(workloadId).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
@@ -4290,6 +4318,7 @@ async function execute(request) {
   if (request.operation === 'project-service.start') return startProjectServiceWorkload(request.workloadId);
   if (request.operation === 'project-service.stop') return stopProjectServiceWorkload(request.workloadId);
   if (request.operation === 'project-service.remove') return removeProjectServiceWorkload(request);
+  if (request.operation === 'project-environment.workloads.cleanup') return cleanupProjectEnvironmentWorkloads(request.repositoryId);
   if (request.operation === 'container.list') {
     const entries = await fs.readdir(DATA_DIR, { withFileTypes: true });
     const records = [];
@@ -4416,6 +4445,7 @@ export function durableLockKeys(request) {
   if (request.operation === 'project-service.recover') return ['resource:global'];
   if (request.operation === 'project-service.start' || request.operation === 'project-dependency.start') return ['resource:global', `workload:${request.workloadId}`];
   if (request.operation === 'project-service.stop' || request.operation === 'project-dependency.stop') return [`workload:${request.workloadId}`];
+  if (request.operation === 'project-environment.workloads.cleanup') return ['resource:global', `repository:${request.repositoryId}`];
   if (request.operation === 'project-service.remove' || request.operation === 'project-dependency.remove') return ['resource:global', `repository:${request.repositoryId}`, `workload:${request.workloadId}`];
   if (request.operation === 'resource.reserve' || request.operation === 'resource.release') return ['resource:global', `repository:${request.repositoryId}`];
   if (request.operation === 'cleanup.run') return ['cleanup:global'];
