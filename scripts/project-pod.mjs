@@ -14,8 +14,14 @@ export function projectPodName(repositoryId) {
   return `vps-project-${createHash('sha256').update(repositoryId).digest('hex').slice(0, 20)}`;
 }
 
-export function buildProjectPodCreateArgs(repositoryId) {
+export function projectWorkloadCgroupParent(uid = process.getuid()) {
+  if (!Number.isSafeInteger(uid) || uid < 0) throw new Error('Invalid sandbox UID for workload cgroup parent');
+  return `/user.slice/user-${uid}.slice/user@${uid}.service/vps.slice/vps-mcp`;
+}
+
+export function buildProjectPodCreateArgs(repositoryId, uid = process.getuid()) {
   const name = projectPodName(repositoryId);
+  const cgroupParent = projectWorkloadCgroupParent(uid);
   return [
     'pod', 'create', '--name', name,
     '--network=none', '--share=net', '--infra=true', '--restart=unless-stopped',
@@ -23,7 +29,7 @@ export function buildProjectPodCreateArgs(repositoryId) {
     '--label', `${LABEL_MANAGED}=true`,
     '--label', `${LABEL_REPOSITORY}=${repositoryId}`,
     '--label', `${LABEL_NETWORK_POLICY}=project-private-no-egress`,
-    '--cgroup-parent', 'vps.slice',
+    '--cgroup-parent', cgroupParent,
   ];
 }
 
@@ -168,7 +174,7 @@ export function validateProjectPodInspection(value, repositoryId) {
     throw new Error('Project pod must not publish host ports');
   }
   if (pod.RestartPolicy !== 'unless-stopped') throw new Error('Project pod restart policy does not match the durable environment policy');
-  if (pod.CgroupParent !== 'vps.slice') {
+  if (pod.CgroupParent !== projectWorkloadCgroupParent()) {
     throw new Error('Project pod cgroup parent does not match the delegated runtime boundary');
   }
   if (!Array.isArray(pod.Containers)) throw new Error('Project pod inspection is missing its workload container inventory');
@@ -211,7 +217,7 @@ export function validateProjectPodMigrationInspection(value, repositoryId) {
     throw new Error('Project pod must not publish host ports');
   }
   if (pod.RestartPolicy !== 'unless-stopped') throw new Error('Project pod restart policy does not match the durable environment policy');
-  if (!['vps.slice', 'vps-sandbox-workloads.slice'].includes(pod.CgroupParent)) {
+  if (![projectWorkloadCgroupParent(), 'vps.slice', 'vps-sandbox-workloads.slice'].includes(pod.CgroupParent)) {
     throw new Error('Project pod cgroup parent is not an approved managed workload boundary');
   }
   if (!Array.isArray(pod.Containers)) throw new Error('Project pod inspection is missing its workload container inventory');
@@ -253,8 +259,8 @@ export function validateProjectPodRemovalInspection(value, repositoryId) {
   if (pod.RestartPolicy !== 'unless-stopped') throw new Error('Project pod restart policy does not match the durable environment policy');
   // Legacy pods may only pass this removal-only validator so the supported
   // deprovision path can remove them. Normal inspection/start validation stays
-  // pinned to vps.slice and never accepts the legacy parent.
-  if (!['vps.slice', 'vps-sandbox-workloads.slice'].includes(pod.CgroupParent)) {
+  // pinned to the current delegated cgroupfs parent and never accepts legacy parents.
+  if (![projectWorkloadCgroupParent(), 'vps.slice', 'vps-sandbox-workloads.slice'].includes(pod.CgroupParent)) {
     throw new Error('Project pod cgroup parent is not an approved managed workload boundary');
   }
   if (!Array.isArray(pod.Containers)) throw new Error('Project pod inspection is missing its workload container inventory');

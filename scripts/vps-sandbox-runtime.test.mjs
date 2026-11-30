@@ -28,7 +28,7 @@ describe('Podman subprocess environment', () => {
   it('launches every Podman operation inside the vps-sandbox user manager scope', () => {
     expect(buildPodmanInvocation(['exec', 'container-id', 'mysqladmin', 'ping'])).toEqual({
       command: '/usr/bin/systemd-run',
-      args: ['--user', '--scope', '--quiet', '--', '/usr/bin/podman', '--cgroup-manager=systemd', 'exec', 'container-id', 'mysqladmin', 'ping'],
+      args: ['--user', '--scope', '--quiet', '--', '/usr/bin/podman', '--cgroup-manager=cgroupfs', 'exec', 'container-id', 'mysqladmin', 'ping'],
     });
   });
 
@@ -668,7 +668,7 @@ describe('rootless workload lifecycle isolation', () => {
       executionMount: { path: '/var/lib/vps-sandbox/execution-logs/134e5321-b4d7-4d4f-be92-ce56a984adaa', destination: '/run/vps-mcp-executions' },
     });
     expect(args).toContain('--cgroup-parent');
-    expect(args).toContain('vps.slice');
+    expect(args).toContain(`/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp`);
     expect(args).toContain('--network=none');
     expect(args).toContain('--http-proxy=false');
     expect(args.some((arg) => arg.startsWith('HTTP_PROXY='))).toBe(false);

@@ -50,7 +50,7 @@ function cgroupChecks() {
     'PIDS_MAX=$(cat \"$WORKLOAD_PATH/pids.max\")',
     'case \"$MEMORY_MAX:$PIDS_MAX\" in *max*) echo \"Workload aggregate memory/PID limits must be finite\" >&2; exit 1 ;; esac',
     'test \"$MEMORY_MAX\" -gt 0 && test \"$PIDS_MAX\" -gt 0',
-    'export VPS_SANDBOXCTL_CGROUP=\"$WORKLOAD_SLICE\"',
+    'export VPS_SANDBOXCTL_CGROUP=\"$WORKLOAD_CGROUP/vps-mcp\"',
     'echo \"Dedicated workload slice verified: $WORKLOAD_CGROUP cpu.max=$CPU_QUOTA $CPU_PERIOD memory.max=$MEMORY_MAX pids.max=$PIDS_MAX\"',
     'echo \"SYSTEMD USER WORKLOAD SLICE CHECK PASSED\"',
   ].join(String.fromCharCode(10));
@@ -59,8 +59,8 @@ function cgroupChecks() {
 function buildUnitScript(operation, unitName) {
   const checks = cgroupChecks();
   const preflight = `${NODE} ${PREFLIGHT}`;
-  const info = `${PODMAN} --cgroup-manager=systemd info --debug`;
-  const smoke = `${PODMAN} --cgroup-manager=systemd run --cgroup-parent="$VPS_SANDBOXCTL_CGROUP" --rm --pull=missing ${ALPINE_IMAGE} id`;
+  const info = `${PODMAN} --cgroup-manager=cgroupfs info --debug`;
+  const smoke = `${PODMAN} --cgroup-manager=cgroupfs run --cgroup-parent="$VPS_SANDBOXCTL_CGROUP" --rm --pull=missing ${ALPINE_IMAGE} id`;
   const acceptanceCommand = `${NODE} ${ACCEPTANCE}`;
 
   if (operation === 'preflight') return `${preflight}\n${checks}`;

@@ -1,3 +1,4 @@
+import { projectWorkloadCgroupParent } from './project-pod.mjs';
 import { describe, expect, it } from 'vitest';
 import {
   SHARED_MYSQL_SERVICE,
@@ -57,7 +58,7 @@ describe('shared project MySQL service contract', () => {
     const args = buildSharedMySqlCreateArgs({});
     expect(args).toContain('--network=none');
     expect(args).toContain('/run/mysqld:rw,nosuid,nodev,noexec,size=16m,mode=1777');
-    expect(args).toContain('--cgroup-parent=vps.slice');
+    expect(args).toContain('--cgroup-parent=' + projectWorkloadCgroupParent());
     expect(args).toContain('--read-only');
     expect(args).toContain('--cap-drop=ALL');
     const mysqlOptions = args[args.indexOf('MYSQL_OPTIONS=' + [

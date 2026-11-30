@@ -36,13 +36,13 @@ describe('project dependency runtime contract', () => {
   it('passes the registered immutable image reference into runtime inspection validation', () => {
     const record = {
       id: mysqlId, repositoryId, environmentId, dependency: 'mysql',
-      image: APPROVED_PROJECT_DEPENDENCY_IMAGES[0],
+      image: APPROVED_PROJECT_DEPENDENCY_IMAGES[0], dependencyMounts: dependencyStagingPaths(repositoryId, mysqlId),
     };
     const pod = { id: 'a'.repeat(64), infraContainerId: 'b'.repeat(64) };
     expect(projectDependencyInspectionExpectation(record, 'c'.repeat(64), pod)).toEqual({
       runtimeId: 'c'.repeat(64), workloadId: mysqlId, repositoryId, environmentId,
       dependency: 'mysql', image: APPROVED_PROJECT_DEPENDENCY_IMAGES[0],
-      podId: pod.id, infraContainerId: pod.infraContainerId,
+      podId: pod.id, infraContainerId: pod.infraContainerId, mounts: record.dependencyMounts,
     });
   });
   it('separates container-mounted secret files from host-only initialization credentials', () => {
@@ -125,6 +125,59 @@ describe('project dependency runtime contract', () => {
     expect(() => buildProjectDependencyCreateArgs({ ...base, mounts: { ...mounts, data: '/tmp/data' } })).toThrow('canonical broker staging paths');
     expect(() => buildProjectDependencyCreateArgs({ ...base, podName: 'other-pod' })).toThrow('repository-private pod');
     expect(() => buildProjectDependencyCreateArgs({ ...base, resources: { ...redisResources, cpuMilli: 500 } })).toThrow('exceeds the aggregate');
+  });
+
+  it('passes canonical secret mounts into Redis runtime inspection and validates them', () => {
+    const redisId = projectDependencyWorkloadId(environmentId, 'redis');
+    const redisImage = APPROVED_PROJECT_DEPENDENCY_IMAGES[1];
+    const mounts = dependencyStagingPaths(repositoryId, redisId);
+    const record = { id: redisId, repositoryId, environmentId, dependency: 'redis', image: redisImage, dependencyMounts: mounts };
+    const pod = { id: 'a'.repeat(64), infraContainerId: 'b'.repeat(64) };
+    const expected = projectDependencyInspectionExpectation(record, 'c'.repeat(64), pod);
+    const inspected = {
+      Id: expected.runtimeId,
+      Pod: pod.id,
+      State: { Status: 'created' },
+      Config: {
+        Image: redisImage,
+        User: '65532:65532',
+        Labels: {
+          'io.cr8or.vps-mcp.workload': redisId,
+          'io.cr8or.vps-mcp.type': 'project-dependency',
+          'io.cr8or.vps-mcp.repository': repositoryId,
+          'io.cr8or.vps-mcp.environment': environmentId,
+          'io.cr8or.vps-mcp.dependency': 'redis',
+          'io.cr8or.vps-mcp.image-digest': redisImage.slice(redisImage.lastIndexOf('@') + 1),
+        },
+      },
+      HostConfig: {
+        NetworkMode: `container:${pod.infraContainerId}`,
+        ReadonlyRootfs: true,
+        RestartPolicy: { Name: 'no' },
+        SecurityOpt: ['no-new-privileges', 'seccomp=/usr/share/containers/seccomp.json'],
+        CapDrop: ['ALL'],
+        PortBindings: {},
+        Tmpfs: {
+          '/tmp': 'rw,noexec,nosuid,nodev,size=64m,rprivate,tmpcopyup',
+          '/data': 'rw,nosuid,nodev,noexec,size=64m,mode=1777,rprivate,tmpcopyup',
+        },
+      },
+      Mounts: [
+        { Type: 'bind', Source: `${mounts.secrets}/redis-users.acl`, Destination: '/run/secrets/redis-users.acl', RW: false },
+        { Type: 'bind', Source: `${mounts.secrets}/redis.conf`, Destination: '/run/secrets/redis.conf', RW: false },
+      ],
+    };
+    expect(expected.mounts).toEqual(mounts);
+    expect(validateProjectDependencyInspection(inspected, expected).dependency).toBe('redis');
+    expect(() => validateProjectDependencyInspection({
+      ...inspected,
+      Mounts: inspected.Mounts.map((mount) => mount.Destination === '/run/secrets/redis.conf'
+        ? { ...mount, Source: `${mounts.secrets}/untrusted-redis.conf` } : mount),
+    }, expected)).toThrow('does not match its canonical read/write contract');
+    expect(() => validateProjectDependencyInspection({
+      ...inspected,
+      HostConfig: { ...inspected.HostConfig, Tmpfs: { ...inspected.HostConfig.Tmpfs, '/tmp': 'ro,noexec,size=64m' } },
+    }, expected)).toThrow('writable tmpfs mount at /tmp');
   });
 
   it('uses authenticated health probes and rejects mismatched runtime identity or isolation', () => {
