@@ -150,12 +150,12 @@ describe('project dependency runtime contract', () => {
         'CAP_NET_BIND_SERVICE', 'CAP_SETFCAP', 'CAP_SETGID', 'CAP_SETPCAP',
         'CAP_SETUID', 'CAP_SYS_CHROOT',
       ] },
-      Config: { ...valid.Config, CreateCommand: ['/usr/bin/podman', 'create', '--cap-drop=ALL'] },
+      CreateCommand: ['/usr/bin/podman', 'create', '--cap-drop=ALL'],
     };
     expect(validateProjectDependencyInspection(expandedCapabilities, expected).state).toBe('running');
     expect(() => validateProjectDependencyInspection({
       ...expandedCapabilities,
-      Config: { ...expandedCapabilities.Config, CreateCommand: ['/usr/bin/podman', 'create'] },
+      CreateCommand: ['/usr/bin/podman', 'create'],
     }, expected)).toThrow('drop all capabilities');
     expect(() => validateProjectDependencyInspection({ ...valid, HostConfig: { ...valid.HostConfig, NetworkMode: 'host' } }, expected)).toThrow('isolated project pod');
     expect(() => validateProjectDependencyInspection({ ...valid, HostConfig: { ...valid.HostConfig, ReadonlyRootfs: false } }, expected)).toThrow('read-only');

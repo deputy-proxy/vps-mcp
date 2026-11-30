@@ -175,7 +175,7 @@ export function validateProjectDependencyInspection(value, expected) {
   assert(item.HostConfig?.NetworkMode !== 'host' && !(item.HostConfig?.PortBindings && Object.values(item.HostConfig.PortBindings).some((ports) => Array.isArray(ports) && ports.length)), 'Dependency must not use host networking or publish ports');
   assert(item.HostConfig?.SecurityOpt?.includes('no-new-privileges'), 'Dependency must enforce no-new-privileges');
   const capDrop = item.HostConfig?.CapDrop;
-  const createCommand = item.Config?.CreateCommand;
+  const createCommand = item.CreateCommand;
   const createCommandDropsAll = Array.isArray(createCommand) && createCommand.some((argument, index) =>
     argument === '--cap-drop=ALL' || (argument === '--cap-drop' && createCommand[index + 1] === 'ALL'));
   const expandedCapabilityDropList = Array.isArray(capDrop) && capDrop.length > 0
