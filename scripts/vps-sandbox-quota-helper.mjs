@@ -288,14 +288,49 @@ export function resolveProjectServicePaths(repositoryId,releaseId){
 function assertProjectEnvironmentOwnership(sources,repositoryId){
  const configured=projectEnvironmentRootForRepository(repositoryId);
  const expectedUid=Number(run('/usr/bin/id',['-u',configured.owner]));
+ const expectedGid=Number(run('/usr/bin/id',['-g',configured.owner]));
  for(const [label,directory] of [
   ['project environment root',configured.root],['repository environment',sources.environment],
   ['project release',sources.release],['project storage',sources.storage],['project cache',sources.cache],['project logs',sources.logs],
  ]){
   const stat=fs.lstatSync(directory);
   if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(directory)!==directory)throw Error(label+' is not a canonical real directory');
-  if(stat.uid!==expectedUid||(stat.mode&0o002)!==0||!projectDirectoryAclIsSafe(run('/usr/bin/getfacl',['-cp',directory])))throw Error(label+' has unexpected ownership or unsafe group/other ACL permissions');
+  if(stat.uid!==expectedUid||stat.gid!==expectedGid||(stat.mode&0o002)!==0||!projectDirectoryAclIsSafe(run('/usr/bin/getfacl',['-cp',directory])))throw Error(label+' has unexpected ownership or unsafe group/other ACL permissions');
  }
+}
+
+export function projectServiceMountpointPlan(release,storage){
+ if(!path.isAbsolute(release)||!path.isAbsolute(storage))throw Error('Project service mountpoint roots must be absolute paths');
+ return {
+  releaseStorage:path.join(release,'storage'),
+  releaseBootstrap:path.join(release,'bootstrap'),
+  releaseCache:path.join(release,'bootstrap','cache'),
+  storageLogs:path.join(storage,'logs'),
+ };
+}
+function ensureProjectServiceMountpointDirectory(directory,ownerUid,ownerGid,mode,label){
+ let stat;
+ try{stat=fs.lstatSync(directory);}
+ catch(error){
+  if(error.code!=='ENOENT')throw error;
+  fs.mkdirSync(directory,{mode});
+  fs.chownSync(directory,ownerUid,ownerGid);
+  fs.chmodSync(directory,mode);
+  stat=fs.lstatSync(directory);
+ }
+ if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(directory)!==directory)throw Error(label+' must be a canonical real directory');
+ if(stat.uid!==ownerUid||stat.gid!==ownerGid||(stat.mode&0o002)!==0||!projectDirectoryAclIsSafe(run('/usr/bin/getfacl',['-cp',directory])))throw Error(label+' has unexpected ownership or unsafe group/other ACL permissions');
+}
+function ensureProjectServiceMountpointDirectories(sources,repositoryId){
+ const configured=projectEnvironmentRootForRepository(repositoryId);
+ const ownerUid=Number(run('/usr/bin/id',['-u',configured.owner]));
+ const ownerGid=Number(run('/usr/bin/id',['-g',configured.owner]));
+ const plan=projectServiceMountpointPlan(sources.release,sources.storage);
+ ensureProjectServiceMountpointDirectory(plan.releaseStorage,ownerUid,ownerGid,0o755,'Project release storage mountpoint');
+ ensureProjectServiceMountpointDirectory(plan.releaseBootstrap,ownerUid,ownerGid,0o755,'Project release bootstrap mountpoint');
+ ensureProjectServiceMountpointDirectory(plan.releaseCache,ownerUid,ownerGid,0o755,'Project release cache mountpoint');
+ ensureProjectServiceMountpointDirectory(plan.storageLogs,ownerUid,ownerGid,0o770,'Project persistent storage logs mountpoint');
+ return plan;
 }
 
 export function projectRuntimeAclPlan(repositoryId,releaseId){
@@ -505,6 +540,7 @@ export function stageProjectServiceMounts(repositoryId,workloadId,releaseId,shar
  assertProjectEnvironmentOwnership(sources,repositoryId);
  ensureProjectRuntimeEnvSymlink(sources.release);
  ensureProjectServiceMountpoints(sources.release,sources.storage);
+ ensureProjectServiceMountpointDirectories(sources,repositoryId);
  if(typeof sharedMysqlEnabled!=='boolean')throw Error('Shared MySQL mount selection must be boolean');
  if(sharedMysqlEnabled){grantSharedMysqlSocketTraversal();canonicalDirectory(sharedMysqlSocketRoot,'Shared MySQL socket directory');const socket=fs.lstatSync(path.join(sharedMysqlSocketRoot,'mysqld.sock'));if(!socket.isSocket()||socket.isSymbolicLink())throw Error('Shared MySQL Unix socket is unavailable');}
  const sandboxGid=Number(run('/usr/bin/id',['-g','vps-sandbox']));
