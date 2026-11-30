@@ -145,8 +145,11 @@ export function validateProjectPodRemovalInspection(value, repositoryId) {
     throw new Error('Project pod must not publish host ports');
   }
   if (pod.RestartPolicy !== 'unless-stopped') throw new Error('Project pod restart policy does not match the durable environment policy');
-  if (pod.CgroupParent !== 'vps.slice') {
-    throw new Error('Project pod cgroup parent does not match the delegated runtime boundary');
+  // Legacy pods may only pass this removal-only validator so the supported
+  // deprovision path can remove them. Normal inspection/start validation stays
+  // pinned to vps.slice and never accepts the legacy parent.
+  if (!['vps.slice', 'vps-sandbox-workloads.slice'].includes(pod.CgroupParent)) {
+    throw new Error('Project pod cgroup parent is not an approved managed workload boundary');
   }
   if (!Array.isArray(pod.Containers)) throw new Error('Project pod inspection is missing its workload container inventory');
   const containers = pod.Containers.map((container) => {

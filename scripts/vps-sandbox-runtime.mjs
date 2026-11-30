@@ -4031,6 +4031,15 @@ export function projectServiceBootRecoveryAction(record, runtimeState) {
   return 'operator-review';
 }
 
+export function projectServiceRecoveryFailureRecord(record, error, updatedAt = new Date().toISOString()) {
+  return {
+    ...record,
+    status: 'unknown',
+    error: (error instanceof Error ? error.message : String(error || 'Project-service recovery failed')).slice(0, 500),
+    updatedAt,
+  };
+}
+
 export function projectServiceMissingWorkloadReconciliationAllowed(record, runtimeId, containers, namedContainerExists = false) {
   return record?.workloadType === 'project-service' &&
     record.status === 'unknown' &&
@@ -4093,8 +4102,30 @@ async function recoverProjectServiceWorkloads() {
       }
       });
     } catch (error) {
-      results.push({ workloadId: candidate.id, action: 'error', error: safeError(error) });
-      await appendAudit('project-service.boot-recovery.failed', { workloadId: candidate.id, repositoryId: candidate.repositoryId, error: safeError(error) });
+      const message = safeError(error);
+      let latestRecord = candidate;
+      try { latestRecord = await readRecord(candidate.id); } catch {}
+      const quarantined = projectServiceRecoveryFailureRecord(latestRecord, message);
+      try {
+        await writeRecord(quarantined);
+      } catch (recordError) {
+        await appendAudit('project-service.boot-recovery.failed', {
+          workloadId: candidate.id,
+          repositoryId: candidate.repositoryId,
+          error: message,
+          quarantineWriteError: safeError(recordError),
+        });
+        results.push({ workloadId: candidate.id, action: 'error', error: message, quarantineFailed: true });
+        continue;
+      }
+      results.push({ workloadId: candidate.id, action: 'operator-review', status: 'unknown', error: message });
+      await appendAudit('project-service.boot-recovery.review-required', {
+        workloadId: candidate.id,
+        repositoryId: candidate.repositoryId,
+        previousStatus: latestRecord.status,
+        error: message,
+        restartBlocked: true,
+      });
     }
   }
   const summary = { scanned: records.length, recovered: results.filter((item) => ['start', 'stop', 'remove', 'reconcile-create', 'reconcile-stopped'].includes(item.action)).length, operatorReview: results.filter((item) => ['operator-review', 'error'].includes(item.action)).length, results };

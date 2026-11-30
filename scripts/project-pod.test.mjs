@@ -160,6 +160,16 @@ describe('project-private Podman pod contract', () => {
     expect(() => validateProjectPodInspection(legacy, repositoryId)).toThrow('share only');
   });
 
+  it('allows a legacy cgroup parent only for removal, never for normal pod validation', () => {
+    const legacy = { ...pod, CgroupParent: 'vps-sandbox-workloads.slice' };
+    expect(validateProjectPodRemovalInspection(legacy, repositoryId)).toMatchObject({
+      name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID,
+    });
+    expect(() => validateProjectPodInspection(legacy, repositoryId)).toThrow('cgroup parent');
+    expect(() => validateProjectPodRemovalInspection({ ...pod, CgroupParent: '/user.slice' }, repositoryId))
+      .toThrow('approved managed workload boundary');
+  });
+
   it('rejects removal unless the pod identity and isolated infra configuration are verified', () => {
     expect(() => validateProjectPodRemovalInspection({ ...pod, Labels: {} }, repositoryId)).toThrow('labels');
     expect(() => validateProjectPodRemovalInspection({ ...pod, InfraConfig: { HostNetwork: true } }, repositoryId)).toThrow('host networking');
