@@ -174,7 +174,15 @@ export function validateProjectDependencyInspection(value, expected) {
   assert(item.HostConfig?.RestartPolicy?.Name === 'no', 'Project dependency restart policy must be no; ordered runtime recovery owns startup');
   assert(item.HostConfig?.NetworkMode !== 'host' && !(item.HostConfig?.PortBindings && Object.values(item.HostConfig.PortBindings).some((ports) => Array.isArray(ports) && ports.length)), 'Dependency must not use host networking or publish ports');
   assert(item.HostConfig?.SecurityOpt?.includes('no-new-privileges'), 'Dependency must enforce no-new-privileges');
-  assert(item.HostConfig?.CapDrop?.includes('ALL'), 'Dependency must drop all capabilities');
+  const capDrop = item.HostConfig?.CapDrop;
+  const createCommand = item.Config?.CreateCommand;
+  const createCommandDropsAll = Array.isArray(createCommand) && createCommand.some((argument, index) =>
+    argument === '--cap-drop=ALL' || (argument === '--cap-drop' && createCommand[index + 1] === 'ALL'));
+  const expandedCapabilityDropList = Array.isArray(capDrop) && capDrop.length > 0
+    && capDrop.every((capability) => /^CAP_[A-Z0-9_]+$/.test(capability));
+  const dropsAllCapabilities = Array.isArray(capDrop)
+    && (capDrop.includes('ALL') || (createCommandDropsAll && expandedCapabilityDropList));
+  assert(dropsAllCapabilities, 'Dependency must drop all capabilities');
   assert(expected.mounts?.data && expected.mounts?.secrets && Array.isArray(item.Mounts), 'Dependency inspection is missing its canonical mount contract');
   const secretFiles = expected.dependency === 'mysql' ? ['mysql-root-password', 'mysql-root.cnf'] : ['redis-users.acl', 'redis.conf'];
   const expectedMounts = [

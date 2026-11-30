@@ -143,6 +143,20 @@ describe('project dependency runtime contract', () => {
     ] };
     const expected = { runtimeId, workloadId: mysqlId, repositoryId, environmentId, dependency: 'mysql', image: 'dhi.io/mysql@sha256:' + 'a'.repeat(64), podId, infraContainerId, mounts: dependencyStagingPaths(repositoryId, mysqlId) };
     expect(validateProjectDependencyInspection(valid, expected).state).toBe('running');
+    const expandedCapabilities = {
+      ...valid,
+      HostConfig: { ...valid.HostConfig, CapDrop: [
+        'CAP_CHOWN', 'CAP_DAC_OVERRIDE', 'CAP_FOWNER', 'CAP_FSETID', 'CAP_KILL',
+        'CAP_NET_BIND_SERVICE', 'CAP_SETFCAP', 'CAP_SETGID', 'CAP_SETPCAP',
+        'CAP_SETUID', 'CAP_SYS_CHROOT',
+      ] },
+      Config: { ...valid.Config, CreateCommand: ['/usr/bin/podman', 'create', '--cap-drop=ALL'] },
+    };
+    expect(validateProjectDependencyInspection(expandedCapabilities, expected).state).toBe('running');
+    expect(() => validateProjectDependencyInspection({
+      ...expandedCapabilities,
+      Config: { ...expandedCapabilities.Config, CreateCommand: ['/usr/bin/podman', 'create'] },
+    }, expected)).toThrow('drop all capabilities');
     expect(() => validateProjectDependencyInspection({ ...valid, HostConfig: { ...valid.HostConfig, NetworkMode: 'host' } }, expected)).toThrow('isolated project pod');
     expect(() => validateProjectDependencyInspection({ ...valid, HostConfig: { ...valid.HostConfig, ReadonlyRootfs: false } }, expected)).toThrow('read-only');
     expect(() => validateProjectDependencyInspection({ ...valid, Config: { ...valid.Config, User: '0:0' } }, expected)).toThrow('non-root image user');
