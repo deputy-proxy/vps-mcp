@@ -5,6 +5,8 @@ const POD_NAME = /^vps-project-[a-f0-9]{20}$/;
 const LABEL_MANAGED = 'io.cr8or.vps-mcp.managed';
 const LABEL_REPOSITORY = 'io.cr8or.vps-mcp.repository';
 const LABEL_NETWORK_POLICY = 'io.cr8or.vps-mcp.network-policy';
+const PROJECT_POD_SHARED_NAMESPACES = ['net', 'user'];
+const PROJECT_POD_USERNS_MODE = 'keep-id:uid=65532,gid=65532';
 
 export function projectPodName(repositoryId) {
   if (typeof repositoryId !== 'string' || !REPOSITORY_ID.test(repositoryId)) throw new Error('Invalid project pod repository identity');
@@ -82,6 +84,7 @@ export function summarizeProjectPodInfraInspection(value) {
     podId: typeof infra.Pod === 'string' ? infra.Pod.slice(0, 64) : null,
     isInfra: infra.IsInfra === true,
     networkMode: typeof infra.HostConfig?.NetworkMode === 'string' ? infra.HostConfig.NetworkMode.slice(0, 128) : null,
+    usernsMode: typeof infra.HostConfig?.UsernsMode === 'string' ? infra.HostConfig.UsernsMode.slice(0, 128) : null,
     publishedPortCount,
   };
 }
@@ -98,8 +101,9 @@ export function validateProjectPodInspection(value, repositoryId) {
   if (pod.CreateInfra !== true || typeof pod.InfraContainerID !== 'string' || !/^[a-f0-9]{12,64}$/i.test(pod.InfraContainerID)) {
     throw new Error('Project pod must have a verified infrastructure container');
   }
-  if (!Array.isArray(pod.SharedNamespaces) || pod.SharedNamespaces.length !== 1 || pod.SharedNamespaces[0] !== 'net') {
-    throw new Error('Project pod must share only its private network namespace');
+  if (!Array.isArray(pod.SharedNamespaces) || pod.SharedNamespaces.length !== PROJECT_POD_SHARED_NAMESPACES.length
+    || PROJECT_POD_SHARED_NAMESPACES.some((namespace) => !pod.SharedNamespaces.includes(namespace))) {
+    throw new Error('Project pod must share only its private network and project-scoped user namespaces');
   }
   if (pod.InfraConfig?.HostNetwork !== false) throw new Error('Project pod must not use host networking');
   const bindings = pod.InfraConfig?.PortBindings;
@@ -220,6 +224,9 @@ export function validateProjectPodInfraInspection(value, pod) {
     throw new Error('Project pod infrastructure container identity does not match the pod');
   }
   if (infra.HostConfig?.NetworkMode !== 'none') throw new Error('Project pod infrastructure container must use network=none');
+  if (infra.HostConfig?.UsernsMode !== PROJECT_POD_USERNS_MODE) {
+    throw new Error('Project pod infrastructure container must use the approved project-scoped keep-id user namespace');
+  }
   const bindings = infra.HostConfig?.PortBindings;
   if (bindings && Object.values(bindings).some((items) => Array.isArray(items) && items.length > 0)) {
     throw new Error('Project pod infrastructure container must not publish host ports');

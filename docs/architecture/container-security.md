@@ -56,7 +56,7 @@ The administrator must review allowlist changes. Wildcard suffix entries are not
 
 ### Project-service workloads
 
-Project-service workloads remain on `network=none`. They must not inherit task egress access. Private project routing and authenticated reverse-proxy access are separate controls owned by the project-environment and routing work.
+Project-service workloads remain on `network=none`. Each repository-private pod shares only its private network namespace and its own project-scoped user namespace. The latter is pinned to `keep-id:uid=65532,gid=65532` so the non-root dependency image identity maps to the runtime-owned staged mounts; it is shared only by containers in that one project pod and is never the host user namespace. Pods must reject every additional shared namespace. Project services must not inherit task egress access. Private project routing and authenticated reverse-proxy access are separate controls owned by the project-environment and routing work.
 
 ## Workspace mounts
 

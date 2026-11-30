@@ -24,7 +24,7 @@ const pod = {
     'io.cr8or.vps-mcp.network-policy': 'project-private-no-egress',
   },
   CreateInfra: true, InfraContainerID: 'b'.repeat(64),
-  SharedNamespaces: ['net'], CgroupParent: 'vps.slice',
+  SharedNamespaces: ['net', 'user'], CgroupParent: 'vps.slice',
   InfraConfig: { HostNetwork: false, PortBindings: {} },
   RestartPolicy: 'unless-stopped', State: 'Created', Containers: [],
 };
@@ -75,10 +75,12 @@ describe('project-private Podman pod contract', () => {
   it('validates pod labels, isolated network namespace and runtime cgroup parent', () => {
     expect(validateProjectPodInspection([pod], repositoryId)).toMatchObject({
       name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID,
-      networkMode: 'none', networkPolicy: 'project-private-no-egress', sharedNamespaces: ['net'],
+      networkMode: 'none', networkPolicy: 'project-private-no-egress', sharedNamespaces: ['net', 'user'],
     });
     expect(() => validateProjectPodInspection([{ ...pod, Labels: {} }], repositoryId)).toThrow('labels');
     expect(() => validateProjectPodInspection([{ ...pod, SharedNamespaces: ['net', 'pid'] }], repositoryId)).toThrow('share only');
+    expect(() => validateProjectPodInspection([{ ...pod, SharedNamespaces: ['net', 'user', 'pid'] }], repositoryId)).toThrow('share only');
+    expect(() => validateProjectPodInspection([{ ...pod, SharedNamespaces: ['net'] }], repositoryId)).toThrow('share only');
     expect(() => validateProjectPodInspection([{ ...pod, InfraConfig: { HostNetwork: true } }], repositoryId)).toThrow('host networking');
     expect(() => validateProjectPodInspection([{ ...pod, InfraConfig: { HostNetwork: false, PortBindings: { '3306/tcp': [{ HostPort: '3306' }] } } }], repositoryId)).toThrow('publish host ports');
     expect(() => validateProjectPodInspection([{ ...pod, CgroupParent: '/user.slice' }], repositoryId)).toThrow('cgroup parent');
@@ -98,7 +100,7 @@ describe('project-private Podman pod contract', () => {
       policy: {
         managed: true, repositoryId, networkPolicy: 'project-private-no-egress',
         createInfra: true, infraContainerId: pod.InfraContainerID.slice(0, 24),
-        sharedNamespaces: ['net'], hostNetwork: false, publishedPortCount: 0,
+        sharedNamespaces: ['net', 'user'], hostNetwork: false, publishedPortCount: 0,
         restartPolicy: 'unless-stopped', cgroupParent: 'vps.slice',
       },
       inventory: { declaredCount: 1, containers: [{ id: 'c'.repeat(12), state: 'created' }], truncated: false },
@@ -123,10 +125,10 @@ describe('project-private Podman pod contract', () => {
   it('summarizes infra inspection without exposing unrelated container configuration', () => {
     expect(summarizeProjectPodInfraInspection({
       Id: 'b'.repeat(64), Pod: 'a'.repeat(64), IsInfra: true,
-      HostConfig: { NetworkMode: 'none', PortBindings: {}, Env: ['SECRET=value'] },
+      HostConfig: { NetworkMode: 'none', UsernsMode: 'keep-id:uid=65532,gid=65532', PortBindings: {}, Env: ['SECRET=value'] },
     })).toEqual({
       id: 'b'.repeat(64), podId: 'a'.repeat(64), isInfra: true,
-      networkMode: 'none', publishedPortCount: 0,
+      networkMode: 'none', usernsMode: 'keep-id:uid=65532,gid=65532', publishedPortCount: 0,
     });
   });
 
@@ -211,12 +213,16 @@ describe('project-private Podman pod contract', () => {
     const verifiedPod = validateProjectPodInspection(pod, repositoryId);
     expect(validateProjectPodInfraInspection({
       Id: pod.InfraContainerID, Pod: pod.Id, IsInfra: true,
-      HostConfig: { NetworkMode: 'none', PortBindings: {} },
+      HostConfig: { NetworkMode: 'none', UsernsMode: 'keep-id:uid=65532,gid=65532', PortBindings: {} },
     }, verifiedPod)).toBe(true);
     expect(() => validateProjectPodInfraInspection({
       Id: pod.InfraContainerID, Pod: pod.Id, IsInfra: true,
       HostConfig: { NetworkMode: 'host', PortBindings: {} },
     }, verifiedPod)).toThrow('network=none');
+    expect(() => validateProjectPodInfraInspection({
+      Id: pod.InfraContainerID, Pod: pod.Id, IsInfra: true,
+      HostConfig: { NetworkMode: 'none', UsernsMode: 'host', PortBindings: {} },
+    }, verifiedPod)).toThrow('project-scoped keep-id user namespace');
   });
 
   it('adds project workloads to the pod without overriding its network namespace', () => {
@@ -229,7 +235,7 @@ describe('project-private Podman pod contract', () => {
     }, verifiedPod)).toBe(true);
     expect(() => validateProjectPodMemberInspection({
       Pod: verifiedPod.id, IsInfra: false,
-      HostConfig: { NetworkMode: 'none', PortBindings: {} },
+      HostConfig: { NetworkMode: 'none', UsernsMode: 'keep-id:uid=65532,gid=65532', PortBindings: {} },
     }, verifiedPod)).toThrow('sharing the isolated project pod');
   });
 });
