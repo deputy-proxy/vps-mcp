@@ -183,6 +183,28 @@ export function configuredProjectEnvironmentRoots(env=process.env){
   return {root,owner};
  });
 }
+export function projectEnvironmentMissingNoop(repositoryId,workloadId,options={}){
+ if(!repoRe.test(repositoryId)||!uuidRe.test(workloadId))throw Error('Invalid project staging identity');
+ const entries=options.roots??configuredProjectEnvironmentRoots();
+ const matches=[];
+ for(const entry of entries){
+  const candidate=path.join(entry.root,repositoryId);
+  try{const stat=fs.lstatSync(candidate);if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(candidate)!==candidate)throw Error('Project environment is not a canonical real directory');matches.push(entry);}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+ }
+ if(matches.length>1)throw Error('Project environment repository exists under multiple approved roots; refusing ambiguous ownership');
+ if(matches.length===1)return false;
+ const root=options.stagingRoot??stagingRoot;
+ const base=path.join(root,'projects',repositoryId,workloadId);
+ for(const directory of [root,path.join(root,'projects'),path.join(root,'projects',repositoryId)]){
+  try{const stat=fs.lstatSync(directory);if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(directory)!==directory)throw Error('Unsafe project staging directory');}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+ }
+ try{fs.lstatSync(base);throw Error('Project staging area remains without its approved environment; refusing already-unstaged result');}
+ catch(error){if(error.code!=='ENOENT')throw error;}
+ if((options.isMountpoint??isMountpoint)(base))throw Error('Project staging path is still a mountpoint; refusing already-unstaged result');
+ return true;
+}
 function projectEnvironmentRootForRepository(repositoryId){
  const matches=[];
  for(const entry of configuredProjectEnvironmentRoots()){
@@ -419,9 +441,10 @@ export function stageProjectServiceMounts(repositoryId,workloadId,releaseId,shar
 export function unstageProjectServiceMounts(repositoryId,workloadId,releaseId,sharedMysqlEnabled=false){
  if(process.getuid()!==0)throw Error('Quota helper must run as root');
  if(!repoRe.test(repositoryId)||!uuidRe.test(workloadId))throw Error('Invalid project staging identity');
+ const base=path.join(stagingRoot,'projects',repositoryId,workloadId);
+ if(projectEnvironmentMissingNoop(repositoryId,workloadId))return {ok:true,repositoryId,workloadId,releaseId,unstaged:true,alreadyAbsent:true};
  const sources=resolveProjectServicePaths(repositoryId,releaseId);
  const sandboxGid=Number(run('/usr/bin/id',['-g','vps-sandbox']));
- const base=path.join(stagingRoot,'projects',repositoryId,workloadId);
  const runtimeConfig=canonicalDirectory(path.join(sources.environment,'secrets','application'),'Project runtime configuration directory');
  const runtimeConfigStat=fs.lstatSync(runtimeConfig);
  if(runtimeConfigStat.uid!==0||runtimeConfigStat.gid!==sandboxGid||(runtimeConfigStat.mode&0o777)!==0o750)throw Error('Project runtime configuration has unsafe ownership or permissions');
@@ -544,10 +567,11 @@ export function stageProjectDependencyMounts(repositoryId,workloadId,dependency)
 export function unstageProjectDependencyMounts(repositoryId,workloadId,dependency){
  if(process.getuid()!==0)throw Error('Project dependency unstaging must run as root');
  if(!repoRe.test(repositoryId)||!uuidRe.test(workloadId)||!['mysql','redis'].includes(dependency))throw Error('Invalid project dependency staging identity');
+ const base=path.join(stagingRoot,'projects',repositoryId,workloadId);
+ if(projectEnvironmentMissingNoop(repositoryId,workloadId))return {ok:true,repositoryId,workloadId,dependency,unstaged:true,alreadyAbsent:true};
  const configured=projectEnvironmentRootForRepository(repositoryId);
  const environment=canonicalDirectory(path.join(configured.root,repositoryId),'Project environment');
  const sources={data:dependency==='mysql'?canonicalDirectory(path.join(environment,'database'),'Project database directory'):null,secrets:canonicalDirectory(path.join(environment,'secrets',dependency),'Project dependency secret directory')};
- const base=path.join(stagingRoot,'projects',repositoryId,workloadId);
  const targets={data:path.join(base,'dependency-data'),secrets:path.join(base,'secrets')};
  for(const key of ['secrets','data']){
   if(!sources[key])continue;
