@@ -117,6 +117,7 @@ jobs:
       - name: Build pinned Laravel runtime image
         run: docker build --pull -f runtime/laravel-php/Dockerfile -t vps-mcp/laravel-php:ci .
       - name: Verify runtime contract under container restrictions
+        # Invoke via bash: this repository script is intentionally stored as mode 100644.
         run: bash runtime/laravel-php/smoke-test.sh vps-mcp/laravel-php:ci
       - name: Scan runtime image for high and critical vulnerabilities
         uses: aquasecurity/trivy-action@v0.36.0
