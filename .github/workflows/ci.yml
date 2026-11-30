@@ -289,7 +289,7 @@ jobs:
   deploy-development:
     name: Deploy development
     needs: [quality, laravel-runtime-image, publish-laravel-runtime-image]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/development'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/development' && vars.VPS_DEVELOPMENT_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: development
