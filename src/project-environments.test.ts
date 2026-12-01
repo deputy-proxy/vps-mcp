@@ -750,10 +750,8 @@ it("replaces only application and project-scoped dependency workloads while pres
   const previousRepository = state.repository;
   const repositoryId = "deputy-proxy-vps-mcp-isolation-a-947747feeb";
   state.repository = {
-    id: repositoryId,
-    fullName: "deputy-proxy/vps-mcp-isolation-a",
-    status: "cloned",
-    persistentEnvironmentPaths: [],
+    id: repositoryId, fullName: "deputy-proxy/vps-mcp-isolation-a",
+    status: "cloned", persistentEnvironmentPaths: [],
   };
   try {
     const registered = await registerProjectEnvironment({
