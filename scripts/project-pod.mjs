@@ -273,8 +273,11 @@ export function validateProjectPodRemovalInspection(value, repositoryId) {
     if (typeof id !== 'string' || !/^[a-f0-9]{64}$/i.test(id)) throw new Error('Project pod container inventory contains an invalid ID');
     return { id, state: container.State ?? container.state };
   });
-  if (containers.some((container) => container.id !== pod.InfraContainerID)) {
-    throw new Error('Project pod still contains workload containers; refusing to remove its private network namespace');
+  if (new Set(containers.map((container) => container.id)).size !== containers.length) {
+    throw new Error('Project pod removal inventory contains duplicate container identities');
+  }
+  if (containers.filter((container) => container.id === pod.InfraContainerID).length !== 1) {
+    throw new Error('Project pod removal inventory must contain exactly one infrastructure container');
   }
   return {
     name: pod.Name,
