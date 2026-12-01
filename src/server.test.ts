@@ -133,7 +133,7 @@ describe("Streamable HTTP endpoint", () => {
       result: { tools: Array<{ name: string; description?: string; annotations?: Record<string, unknown>; inputSchema?: Record<string, unknown> }> };
     };
     const tools = new Map(message.result.tools.map((tool) => [tool.name, tool]));
-    expect(tools.size).toBe(72);
+    expect(tools.size).toBe(75);
 
     for (const name of [
       "system.health",
@@ -219,6 +219,10 @@ describe("Streamable HTTP endpoint", () => {
     for (const name of ["task-workspace.retain", "task-workspace.resume"]) {
       expect(tools.get(name)?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     }
+    expect(tools.get("admin.task.authorize")?.description).toContain("complete manifest");
+    expect(tools.get("admin.task.execute")?.description).toContain("previously user-approved task manifest");
+    expect(tools.get("admin.task.revoke")?.description).toContain("Immediately revoke");
+    expect(tools.get("admin.task.authorize")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
     expect(tools.get("admin.command.prepare")?.description).toContain("wait for explicit approval");
     expect(tools.get("admin.command.execute")?.description).toContain("separate conversation turn");
     expect(tools.get("admin.command.prepare")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
@@ -267,6 +271,23 @@ describe("Streamable HTTP endpoint", () => {
     const prepareMessage = JSON.parse(prepareLine!.slice(6)) as { result: { isError: boolean; content: Array<{ text: string }> } };
     expect(prepareMessage.result.isError).toBe(true);
     expect(JSON.parse(prepareMessage.result.content[0]!.text).error).toContain("MCP_ADMIN_ALLOWED_CLIENT_IDS");
+
+    const taskAuthorizationResponse = await request("POST", rpc("tools/call", 12, {
+      name: "admin.task.authorize",
+      arguments: {
+        taskId: "issue-123",
+        scope: "Development-only test task",
+        environment: "development",
+        ttlSeconds: 3600,
+        commands: [{ command: "id", cwd: "/", timeoutMs: 1000, maxOutputBytes: 4096, maxExecutions: 1 }],
+      },
+    }), { accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-03-26" });
+    expect(taskAuthorizationResponse.status).toBe(200);
+    const taskPayload = await taskAuthorizationResponse.text();
+    const taskLine = taskPayload.split("\n").find((line) => line.startsWith("data: "));
+    const taskMessage = JSON.parse(taskLine!.slice(6)) as { result: { isError: boolean; content: Array<{ text: string }> } };
+    expect(taskMessage.result.isError).toBe(true);
+    expect(JSON.parse(taskMessage.result.content[0]!.text).error).toContain("MCP_ADMIN_ALLOWED_CLIENT_IDS");
   });
 
   it("validates task branch names and requires development as their base", async () => {

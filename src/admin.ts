@@ -51,7 +51,7 @@ function brokerRequest<T>(request: Record<string, unknown>, timeoutMs = 30_000):
 
 export async function getAdminStatus() {
   try {
-    return { installed: true, ...await brokerRequest<{ enabled: boolean; broker: string; approvalTtlSeconds: number; maxTimeoutMs: number; maxOutputBytes: number }>({ action: 'status' }) };
+    return { installed: true, ...await brokerRequest<{ enabled: boolean; broker: string; approvalTtlSeconds: number; maxTimeoutMs: number; maxOutputBytes: number; taskAuthorization: boolean; environment: string | null }>({ action: 'status' }) };
   } catch (error) {
     if (error instanceof Error && error.message.includes('not installed at')) return { installed: false, enabled: false, broker: 'not-installed' };
     throw error;
@@ -89,4 +89,40 @@ export async function executeApprovedAdminCommand(approvalToken: string, confirm
     auditRecorded: boolean;
     auditError?: string;
   }>({ action: 'execute', approvalToken, confirm, requester }, 920_000);
+}
+
+export type AdminTaskCommand = {
+  command: string;
+  cwd: string;
+  timeoutMs: number;
+  maxOutputBytes: number;
+  maxExecutions: number;
+};
+
+export async function authorizeAdminTask(input: {
+  taskId: string;
+  scope: string;
+  environment: 'development' | 'production';
+  ttlSeconds: number;
+  commands: AdminTaskCommand[];
+  requester: { clientId: string; subject?: string };
+}) {
+  return await brokerRequest<{
+    authorized: true;
+    authorizationToken: string;
+    taskId: string;
+    scope: string;
+    environment: string;
+    commands: AdminTaskCommand[];
+    expiresAt: string;
+    requiresExplicitUserApproval: true;
+  }>({ action: 'authorize-task', ...input });
+}
+
+export async function executeAdminTaskCommand(authorizationToken: string, commandIndex: number, requester: { clientId: string; subject?: string }) {
+  return await brokerRequest<Record<string, unknown>>({ action: 'execute-task', authorizationToken, commandIndex, requester }, 920_000);
+}
+
+export async function revokeAdminTask(authorizationToken: string, requester: { clientId: string; subject?: string }) {
+  return await brokerRequest<{ revoked: boolean; taskId?: string; reason?: string }>({ action: 'revoke-task', authorizationToken, requester });
 }

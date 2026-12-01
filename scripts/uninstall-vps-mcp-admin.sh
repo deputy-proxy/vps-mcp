@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 [[ "${EUID}" -eq 0 ]] || { echo "Run as root: sudo bash $0" >&2; exit 2; }
 ENV_FILE=/etc/vps-mcp/vps-mcp.env
+rm -f /etc/vps-mcp/admin-broker.env
 systemctl disable --now vps-mcp-admin-broker.socket 2>/dev/null || true
 systemctl stop vps-mcp-admin-broker.service 2>/dev/null || true
 rm -f /etc/systemd/system/vps-mcp-admin-broker.socket /etc/systemd/system/vps-mcp-admin-broker.service

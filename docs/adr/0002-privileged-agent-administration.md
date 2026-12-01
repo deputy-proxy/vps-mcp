@@ -13,25 +13,26 @@ The existing AuthKit CIMD/DCR deployment does not support per-client custom OAut
 
 ## Decision
 
-Introduce a separate root-owned, systemd socket-activated administrative broker. Keep the public MCP service unprivileged and unchanged. The broker accepts status, prepare and execute actions. `prepare` records the exact command, working directory, timeout and output limit and issues a random single-use token with a five-minute expiry. `execute` requires that token and `confirm: true`, consumes it before execution and runs one root shell command at a time.
+Introduce a separate root-owned, systemd socket-activated administrative broker. Keep the public MCP service unprivileged and unchanged. The broker accepts status, legacy prepare/execute, and task authorize/execute/revoke actions. The preferred task flow issues a random grant bound to the exact authenticated client and subject, an independently configured host environment, task ID, expiry, and a manifest of exact commands with fixed working directories, timeouts, output limits and execution counts. Each command is invoked by manifest index; callers cannot substitute command text or execution limits. Grants expire within 24 hours, are revoked on broker restart, and can be explicitly revoked. Legacy one-off prepare/execute remains for compatibility.
 
 MCP tools are protected by exact verified OAuth client-ID and user-subject allowlists (`MCP_ADMIN_ALLOWED_CLIENT_IDS` and `MCP_ADMIN_ALLOWED_SUBJECTS`). In bearer-token mode, the explicit `token-authenticated` identifier can be allowlisted; doing so grants the capability to every holder of the shared bearer token. Unauthenticated mode cannot enable privileged tools. `admin.status` reveals the caller client ID, subject and allowlist status to support deliberate bootstrap.
 
 The broker is intentionally not sandboxed from host filesystem, kernel, devices, capabilities or networking because commands need actual root-equivalent host semantics. This is a distinct, high-trust process reachable only through a Unix socket owned by `root:vps-mcp-admin` with mode `0660`; this dedicated group contains only the `vps-mcp` service account, not the broader pre-existing `vps-mcp` group.
 
-The agent must show the exact prepared command and wait for explicit user approval in a separate conversation turn before calling execute. The token binds the request and prevents substitution/replay, but it does not cryptographically prove human approval. A hard human-in-the-loop guarantee against a compromised/noncompliant MCP client requires an out-of-band approval service or signed approval mechanism and is outside this ADR.
+The agent must show the complete task manifest and obtain explicit user approval before calling task authorize. The broker binds the grant to the authenticated identity and the exact manifest. The host environment is set in root-only `/etc/vps-mcp/admin-broker.env` as `VPS_MCP_ENVIRONMENT=development` or `production`; mismatched grants are rejected. The scope label is audit metadata, while the enforceable boundary is the manifest, environment, identity, expiry and execution limits. The grant does not cryptographically prove human approval. A hard human-in-the-loop guarantee against a compromised/noncompliant MCP client requires an out-of-band approval service or signed approval mechanism and is outside this ADR.
 
 ## Audit and emergency controls
 
-Record prepare, execution and failure events to a root-only JSONL audit file and the systemd journal, including command, working directory, request digest, timestamp, duration, exit status and bounded output. This is an operational audit trail, not immutable evidence against root; a root command can tamper with local logs. Remote log forwarding is required for forensic tamper resistance.
+Record task grant, revocation, execution and failure events, as well as legacy prepare events to a root-only JSONL audit file and the systemd journal, including command, working directory, request digest, timestamp, duration, exit status and bounded output. This is an operational audit trail, not immutable evidence against root; a root command can tamper with local logs. Remote log forwarding is required for forensic tamper resistance.
 
 A root-owned emergency-disable marker causes all new prepare/execute requests to fail closed. The disable script also stops the broker service, killing any active command process group while leaving the socket active for status reporting. Re-enable requires a separate root command. An uninstall script removes only this broker and its allowlist configuration while preserving audit records.
 
 ## Consequences
 
 - General administration is available without granting sudo or capabilities to the public MCP process.
-- Every root command has bounded execution time/output and a one-time request token.
-- Any allowlisted MCP client can prepare and execute arbitrary root commands after the required approval interaction. Keep the client-ID allowlist narrow.
+- Task grants bind root execution to an exact manifest, authenticated identity, host environment, expiry and per-command execution limits.
+- Legacy one-off approvals still permit an allowlisted caller to prepare a root command; keep the client-ID allowlist narrow.
+- A manifest entry is still a root shell command and can affect any host resource available to root.
 - A malicious or compromised allowlisted MCP client can bypass the conversational approval policy by invoking execute itself. The broker token is not an independent human authentication factor.
 - Root commands can modify the entire host and tamper with local logs. This is an intended consequence of root-equivalent access.
 - One-time root bootstrap is unavoidable because the current connection cannot self-elevate. The installer configures the client allowlist and activates the socket.
