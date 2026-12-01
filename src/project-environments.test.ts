@@ -793,9 +793,10 @@ it("replaces only application and project-scoped dependency workloads while pres
     persistentEnvironmentPaths: [],
   };
   try {
+    await fs.rm(path.join(state.dataDir, "project-environments"), { recursive: true, force: true });
     const repositoryId = state.repository.id;
     const registered = await registerProjectEnvironment({
-      repositoryId, profileId: "project-dependency-acceptance", profileVersion: 3,
+      repositoryId, profileId: "project-dependency-acceptance", profileVersion: 2,
       enabledDependencies: ["mysql", "redis"],
       resources: { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 },
     });
@@ -821,14 +822,19 @@ it("replaces only application and project-scoped dependency workloads while pres
     expect(runtime.cleanupProjectEnvironmentWorkloads).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       removedApplicationWorkloadId: previousWorkloadId,
-      replacementWorkloadId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       sharedMysqlDatabasePreserved: true, projectDataPreserved: true, resourceReservationPreserved: true,
       environment: {
         id: registered.environment.id, desiredState: "stopped", observedState: "stopped",
-        workloadIds: [expect.stringMatching(/^[0-9a-f-]{36}$/)], workloadReleaseId: releaseId, sharedMysqlDatabaseStatus: "ready",
+        workloadIds: [], workloadReleaseId: null, sharedMysqlDatabaseStatus: "ready",
         activeReleaseId: releaseId,
       },
     });
+    const upgraded = await registerProjectEnvironment({
+      repositoryId, profileId: "project-dependency-acceptance", profileVersion: 3,
+      enabledDependencies: ["mysql", "redis"],
+      resources: { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 },
+    });
+    expect(upgraded).toMatchObject({ profileUpdated: true, environment: { profileVersion: 3, workloadIds: [], desiredState: "stopped" } });
     await expect(fs.stat(releasePath)).resolves.toBeDefined();
     await fs.mkdir(registered.environment.storagePath, { recursive: true });
     await expect(fs.stat(registered.environment.storagePath)).resolves.toBeDefined();

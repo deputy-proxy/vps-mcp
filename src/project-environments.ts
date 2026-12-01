@@ -662,18 +662,15 @@ export async function replaceProjectEnvironmentWorkloads(repositoryId: string, r
           ),
         });
       }
-      const replacementReleaseId = environment.candidateReleaseId ?? environment.activeReleaseId ?? environment.workloadReleaseId;
-      const replacementWorkloadId = randomUUID();
       await updateEnvironmentRecord({
         repositoryId, desiredState: "stopped", observedState: "stopped",
-        workloadIds: [replacementWorkloadId], workloadReleaseId: replacementReleaseId ?? null,
+        workloadIds: [], workloadReleaseId: null,
         lastError: null, reconciled: true,
       });
       return {
         environment: (await inspectProjectEnvironment(repositoryId)).environment,
         removedApplicationWorkloadId: workloadId,
         retainedDependencies,
-        replacementWorkloadId,
         sharedMysqlDatabasePreserved: sharedMysqlEnabled && environment.sharedMysqlDatabaseStatus === "ready",
         projectDataPreserved: true,
         resourceReservationPreserved: true,
