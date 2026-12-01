@@ -76,11 +76,11 @@ export function createDevelopmentDeployer({
   }
 
   function validateBuildDirectories() {
-    for (const name of ["node_modules", "dist"]) getBuildDirectory(name);
+    for (const name of ["src", "node_modules", "dist"]) getBuildDirectory(name);
   }
 
   function prepareBuildDirectories() {
-    for (const name of ["node_modules", "dist"]) {
+    for (const name of ["src", "node_modules", "dist"]) {
       const target = getBuildDirectory(name);
       if (target) requireSuccess(run("/usr/bin/chown", ["-R", "vps-mcp-development:vps-mcp-development", target]), `Set ${name} ownership for the service account`);
     }
