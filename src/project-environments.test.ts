@@ -748,7 +748,7 @@ it("creates and restores encrypted backups only for the registered project ident
 it("replaces only application and project-scoped dependency workloads while preserving shared MySQL and project data", async () => {
   const repositoryId = state.repository.id;
   const registered = await registerProjectEnvironment({
-    repositoryId, profileId: "project-dependency-acceptance", profileVersion: 2,
+    repositoryId, profileId: "project-dependency-acceptance", profileVersion: 3,
     enabledDependencies: ["mysql", "redis"],
     resources: { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 },
   });
