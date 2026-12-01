@@ -914,6 +914,16 @@ describe('Redis dependency startup authentication', () => {
   });
 });
 
+describe('project dependency stop identity validation', () => {
+  it('validates a project dependency against its own pod instead of the shared MySQL service identity', async () => {
+    const source = await fs.readFile(new URL('./vps-sandbox-runtime.mjs', import.meta.url), 'utf8');
+    const stop = source.slice(source.indexOf('async function stopProjectDependencyWorkload'), source.indexOf('async function removeProjectDependencyWorkload'));
+    expect(stop).toContain('await verifyProjectDependency(record, runtimeId)');
+    expect(stop).not.toContain('verifySharedMySqlContainer');
+    expect(stop).toContain('Project dependency runtime container is missing');
+  });
+});
+
 describe('project dependency boot recovery policy', () => {
   const dependency = { workloadType: 'project-dependency', status: 'running', desiredState: 'running' };
   it.each([
