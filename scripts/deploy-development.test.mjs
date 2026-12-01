@@ -19,6 +19,7 @@ function fixture(overrides = {}) {
   temporaryDirectories.push(directory);
   const repository = path.join(directory, "repo");
   mkdirSync(repository);
+  mkdirSync(path.join(repository, "src"));
   mkdirSync(path.join(repository, "node_modules"));
   mkdirSync(path.join(repository, "dist"));
   const state = { currentSha: previousSha, remoteSha: releaseSha, origin: remoteUrl, dirty: "", branch: "development", buildFailures: 0, healthStatus: "401", healthFailures: 0, ancestryFailure: false, calls: [] };
@@ -90,7 +91,8 @@ describe("development deployment runner", () => {
     const gitCalls = run.mock.calls.filter(([command]) => command.endsWith("git"));
     expect(gitCalls.length).toBeGreaterThan(0);
     expect(gitCalls.every(([, args]) => args.includes(`safe.directory=${path.resolve(repository)}`))).toBe(true);
-    expect(run.mock.calls.filter(([command]) => command.endsWith("chown")).length).toBe(2);
+    expect(run.mock.calls.filter(([command]) => command.endsWith("chown")).length).toBe(3);
+    expect(run.mock.calls.some(([command, args]) => command.endsWith("chown") && args.at(-1) === path.join(repository, "src"))).toBe(true);
     expect(run.mock.calls.some(([command, args]) => command.endsWith("systemctl") && args[0] === "is-active")).toBe(true);
   });
 
