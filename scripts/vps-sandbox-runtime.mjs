@@ -2688,8 +2688,8 @@ async function stopProjectDependencyWorkload(workloadId) {
   const record = await readRecord(workloadId);
   assert(record.workloadType === 'project-dependency', 'Project dependency stop cannot target another workload type');
   const runtimeId = record.runtimeId ?? await resolveRuntimeId(record);
-  assert(runtimeId, 'Shared MySQL runtime container is missing; refusing to mark the service stopped');
-  await verifySharedMySqlContainer(record, runtimeId);
+  assert(runtimeId, 'Project dependency runtime container is missing; refusing to mark the dependency stopped');
+  await verifyProjectDependency(record, runtimeId);
   if (await inspectContainerState(runtimeId) === 'running') await runPodman(['stop', '--time', '10', runtimeId], 30_000);
   const stopped = { ...record, runtimeId, status: 'stopped', desiredState: 'stopped', updatedAt: new Date().toISOString() };
   await writeRecord(stopped);
