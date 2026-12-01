@@ -598,13 +598,13 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("project-environment.register", {
     title: "Register persistent project environment",
-    description: "Create an idempotent durable metadata record for a registered repository and reserve the aggregate resource vector for the application plus selected dependencies. Required dependencies are enabled by default; optional dependencies such as Redis can be explicitly enabled during registration. The selection is immutable after registration. An existing idle environment can change profile version, repository-allowed profile, or dependency selection only as part of an explicit versioned profile upgrade with a complete resource vector and no registered workloads. A fully deprovisioned record can be reactivated only by explicitly supplying a new profile version and complete resource vector after all workloads are removed; its environment/release identity, database, and storage data are preserved, while the revoked database identity is recreated during provisioning. Registration changes metadata and reservations only; it does not provision or start containers.",
+    description: "Create an idempotent durable metadata record for a registered repository and reserve the aggregate resource vector for the application plus selected dependencies. Required dependencies are enabled by default; the current development/staging baseline uses shared MySQL only and does not provision Redis. The selection is immutable after registration. An existing idle environment can change profile version, repository-allowed profile, or dependency selection only as part of an explicit versioned profile upgrade with a complete resource vector and no registered workloads. A fully deprovisioned record can be reactivated only by explicitly supplying a new profile version and complete resource vector after all workloads are removed; its environment/release identity, database, and storage data are preserved, while the revoked database identity is recreated during provisioning. Registration changes metadata and reservations only; it does not provision or start containers.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       repositoryId: z.string().min(2).max(200),
       profileId: z.string().regex(/^[a-z][a-z0-9-]{1,63}$/),
       profileVersion: z.number().int().min(1).max(1000).optional(),
-      enabledDependencies: z.array(z.enum(["mysql", "redis"])).optional(),
+      enabledDependencies: z.array(z.literal("mysql")).optional(),
       resources: z.object({
         cpuMilli: z.number().int().min(100).max(2000).optional(),
         memoryMiB: z.number().int().min(128).max(4096).optional(),
@@ -651,21 +651,21 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("project-environment.start", {
     title: "Start persistent project service",
-    description: "Start selected dependencies in dependency order, verify database and Redis authentication from PHP-FPM, then start the application. Task sandbox lifecycle tools cannot target project workloads.",
+    description: "Start selected dependencies in dependency order, verify the shared MySQL connection from PHP-FPM, then start the application. Task sandbox lifecycle tools cannot target project workloads.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: { repositoryId: z.string().min(2).max(200) },
   }, async ({ repositoryId }) => guarded(() => safelySandbox(() => startProjectEnvironment(repositoryId, sandboxRuntime))));
 
   server.registerTool("project-environment.stop", {
     title: "Stop persistent project service",
-    description: "Stop the application first, then only project-scoped optional dependencies such as Redis. The centrally managed shared MySQL service is never stopped by a project-level stop operation. Persistent project data and resource reservations are retained.",
+    description: "Stop the application first, then the application workload; shared MySQL remains centrally managed. The centrally managed shared MySQL service is never stopped by a project-level stop operation. Persistent project data and resource reservations are retained.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: { repositoryId: z.string().min(2).max(200) },
   }, async ({ repositoryId }) => guarded(() => safelySandbox(() => stopProjectEnvironment(repositoryId, sandboxRuntime))));
 
   server.registerTool("project-environment.backup", {
     title: "Create encrypted project backup",
-    description: "Create an AES-256-GCM encrypted, identity-bound backup of the MySQL database and project storage. The application is briefly stopped for a consistent storage snapshot; Redis is treated as ephemeral cache and is not backed up.",
+    description: "Create an AES-256-GCM encrypted, identity-bound backup of the MySQL database and project storage. The application is briefly stopped for a consistent storage snapshot; cache and session data use project-local file/database drivers; no Redis service is provisioned.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: { repositoryId: z.string().min(2).max(200), confirm: z.boolean() },
   }, async ({ repositoryId, confirm }) => guarded(() => safelySandbox(() => backupProjectEnvironment(repositoryId, sandboxRuntime, confirm))));

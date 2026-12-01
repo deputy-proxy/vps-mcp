@@ -233,12 +233,12 @@ export function parseRuntimeRequest(raw) {
   if (request.operation === 'dashboard.inventory') return request;
   if (request.operation === 'project-dependency.prepare-secrets') {
     safeRepositoryId(request.repositoryId); safeId(request.environmentId);
-    assert(typeof request.mysqlEnabled === 'boolean' && typeof request.redisEnabled === 'boolean', 'Dependency enabled flags must be booleans');
+    assert(typeof request.mysqlEnabled === 'boolean' && request.redisEnabled === false, 'Redis is not part of the development/staging baseline');
     assert(request.mysqlEnabled === false, 'Per-project MySQL secret preparation is deprecated; use shared MySQL project preparation');
   }
   if (['shared-mysql.project.prepare','shared-mysql.project.inspect','shared-mysql.project.provision','shared-mysql.project.revoke','shared-mysql.project.retire'].includes(request.operation)) {
     safeRepositoryId(request.repositoryId); safeId(request.environmentId);
-    if (request.operation === 'shared-mysql.project.prepare') assert(typeof request.redisEnabled === 'boolean', 'redisEnabled must be a boolean');
+    if (request.operation === 'shared-mysql.project.prepare') assert(request.redisEnabled === false, 'Redis credentials are not provisioned by the development/staging baseline');
     if (request.operation === 'shared-mysql.project.retire') assert(request.confirm === true, 'Shared MySQL database retirement requires confirm=true');
   }
 
@@ -271,7 +271,8 @@ export function parseRuntimeRequest(raw) {
     assert(Number.isSafeInteger(request.profileVersion) && request.profileVersion >= 1 && request.profileVersion <= 1000, 'Project backup profile version is invalid');
     assert(Array.isArray(request.enabledDependencies) && request.enabledDependencies.includes('mysql')
       && new Set(request.enabledDependencies).size === request.enabledDependencies.length
-      && request.enabledDependencies.every((item) => ['mysql', 'redis'].includes(item)), 'Project backup requires MySQL and a valid enabled dependency selection');
+      && request.enabledDependencies.every((item) => item === 'mysql'), 'Project backup requires MySQL and a valid enabled dependency selection');
+    if (request.profileId === 'laravel-php' && request.profileVersion >= 6) assert(!request.enabledDependencies.includes('redis'), 'Redis is not part of the current Laravel baseline');
     if (request.operation === 'project-backup.restore') assert(request.confirm === true, 'Project backup restore requires confirm=true');
   }
   if (request.operation === 'project-service.create') {
@@ -279,9 +280,9 @@ export function parseRuntimeRequest(raw) {
     assert(typeof request.profileId === 'string' && /^[a-z][a-z0-9-]{1,63}$/.test(request.profileId)
       && Number.isInteger(request.profileVersion) && request.profileVersion >= 1 && request.profileVersion <= 1000, 'Project-service profile identity is invalid');
     assert(Array.isArray(request.dependencies) && new Set(request.dependencies.map((item) => item.name)).size === request.dependencies.length
-      && request.dependencies.every((item) => isValidNewProjectServiceDependency(item, request.environmentId, request.profileVersion)), 'New project-service workloads must use shared MySQL and project-scoped Redis only');
-    if (request.profileId === 'laravel-php') assert(request.profileVersion >= 5 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'New Laravel workloads require laravel-php@5 or later and the shared MySQL service');
-    if (request.profileId === 'project-dependency-acceptance') assert(request.profileVersion >= 2 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'The legacy per-project MySQL acceptance profile is retired; use version 2 with shared MySQL');
+      && request.dependencies.every((item) => isValidNewProjectServiceDependency(item, request.environmentId, request.profileVersion)), 'New project-service workloads must use shared MySQL only; Redis is not part of the development/staging baseline');
+    if (request.profileId === 'laravel-php') assert(request.profileVersion >= 6 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'New Laravel workloads require laravel-php@6 or later and the shared MySQL service');
+    if (request.profileId === 'project-dependency-acceptance') assert(request.profileVersion >= 4 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'The legacy per-project MySQL acceptance profile is retired; use version 4 with shared MySQL');
     safeImage(request.image);
     assert(request.resources && typeof request.resources === 'object' && !Array.isArray(request.resources), 'Project-service resource reservation is required');
     const resourceKeys = ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB'];
@@ -530,17 +531,15 @@ function isValidProjectServiceDependency(item, environmentId, allowLegacyMysql =
   if (item.name === 'mysql' && !allowLegacyMysql) return false;
   return item.serviceId === undefined && item.workloadId === projectDependencyWorkloadId(environmentId, item.name, profileVersion);
 }
-function isValidNewProjectServiceDependency(item, environmentId, profileVersion = 2) {
-  if (!isValidProjectServiceDependency(item, environmentId, false, profileVersion)) return false;
-  const keys = ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB'];
-  if (item.name === 'mysql') return item.serviceId === SHARED_MYSQL_SERVICE.id && item.image === SHARED_MYSQL_SERVICE.image
-    && item.scope === 'shared' && item.credentialMode === 'project-database-user'
-    && item.isolation === 'shared-service-unix-socket' && item.databaseQuotaMiB === SHARED_MYSQL_SERVICE.projectDatabaseQuotaMiB
-    && item.maxConnections === SHARED_MYSQL_SERVICE.projectMaxConnections && item.restartPolicy === undefined
-    && keys.every((key) => item.resources?.[key] === 0);
-  return item.name === 'redis' && item.scope === 'project' && item.image === APPROVED_PROJECT_DEPENDENCY_IMAGES[1]
-    && item.credentialMode === 'mounted-secret-file' && item.isolation === 'project-private-network-and-instance'
-    && item.restartPolicy === 'no' && keys.every((key) => item.resources?.[key] === PROJECT_DEPENDENCY_RESOURCES.redis[key]);
+function isValidNewProjectServiceDependency(item, environmentId, profileVersion) {
+  if (!item || item.name !== 'mysql') return false;
+  return item.scope === 'shared' && item.serviceId === SHARED_MYSQL_SERVICE.id
+    && item.workloadId === undefined && item.image === SHARED_MYSQL_SERVICE.image
+    && item.credentialMode === 'project-database-user'
+    && item.isolation === 'shared-service-unix-socket'
+    && item.databaseQuotaMiB === SHARED_MYSQL_SERVICE.projectDatabaseQuotaMiB
+    && item.maxConnections === SHARED_MYSQL_SERVICE.projectMaxConnections
+    && Object.values(item.resources ?? {}).every((value) => value === 0);
 }
 
 async function readWorkloadRecords(options = {}) {
@@ -1992,6 +1991,7 @@ async function applySharedMysqlProjectQuota(repositoryId, diskMiB = SHARED_MYSQL
 }
 
 async function prepareSharedMysqlProjectSecrets(repositoryId, environmentId, redisEnabled) {
+  assert(redisEnabled === false, 'Redis credentials are not provisioned by the development/staging baseline');
   const result = await quotaBrokerRequest({ operation: 'prepare-shared-mysql-project', repositoryId, environmentId, redisEnabled }, 30_000);
   const identity = sharedProjectDatabaseIdentity(repositoryId);
   assert(result.ok === true && result.repositoryId === repositoryId && result.environmentId === environmentId
@@ -2651,6 +2651,7 @@ async function startProjectDependencyWorkload(workloadId) {
   const record = await readRecord(workloadId);
   assert(record.workloadType === 'project-dependency' && record.status !== 'removed', 'Project dependency start cannot target another workload type');
   assert(record.dependency !== 'mysql', 'Legacy per-project MySQL dependency workloads cannot be started; migrate to the shared MySQL service');
+  assert(record.dependency !== 'redis', 'Legacy Redis workloads are cleanup-only and cannot be started; migrate to Laravel v6');
   const reservation = (await readReservations()).find((item) => item.repositoryId === record.repositoryId && item.status !== 'released');
   assert(resourceReservationMatches(reservation, record.reservationResources), 'Project dependency aggregate reservation is missing or changed');
   const runtimeId = record.runtimeId ?? await resolveRuntimeId(record);
@@ -2729,6 +2730,7 @@ export function projectDependencyBootRecoveryAction(record, runtimeState, parent
   if (record.workloadType !== 'project-dependency' || record.status === 'removed') return 'skip';
   if (parentDesiredState === 'stopped') return runtimeState === 'running' ? 'stop' : runtimeState === 'missing' ? 'operator-review' : 'skip';
   if (record.dependency === 'mysql') return 'operator-review';
+  if (record.dependency === 'redis') return runtimeState === 'running' ? 'stop' : runtimeState === 'missing' ? 'operator-review' : 'skip';
   if (parentDesiredState !== 'running' || record.desiredState !== 'running') return 'operator-review';
   return runtimeState === 'missing' ? 'operator-review' : runtimeState === 'running' ? 'verify' : 'start';
 }
@@ -3087,9 +3089,9 @@ async function createProjectServiceWorkload(request) {
   const environmentId = safeId(request.environmentId);
   assert(typeof request.profileId === 'string' && /^[a-z][a-z0-9-]{1,63}$/.test(request.profileId) && Number.isInteger(request.profileVersion) && request.profileVersion >= 1 && request.profileVersion <= 1000, 'Project-service profile identity is invalid');
   assert(Array.isArray(request.dependencies) && new Set(request.dependencies.map((item) => item.name)).size === request.dependencies.length
-    && request.dependencies.every((item) => isValidNewProjectServiceDependency(item, environmentId, request.profileVersion)), 'New project-service workloads must use shared MySQL and project-scoped Redis only');
-  if (request.profileId === 'laravel-php') assert(request.profileVersion >= 5 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'New Laravel workloads require laravel-php@5 or later and the shared MySQL service');
-  if (request.profileId === 'project-dependency-acceptance') assert(request.profileVersion >= 2 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'The legacy per-project MySQL acceptance profile is retired; use version 2 with shared MySQL');
+    && request.dependencies.every((item) => isValidNewProjectServiceDependency(item, environmentId, request.profileVersion)), 'New project-service workloads must use shared MySQL only; Redis is not part of the development/staging baseline');
+  if (request.profileId === 'laravel-php') assert(request.profileVersion >= 6 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'New Laravel workloads require laravel-php@6 or later and the shared MySQL service');
+  if (request.profileId === 'project-dependency-acceptance') assert(request.profileVersion >= 4 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'The legacy per-project MySQL acceptance profile is retired; use version 4 with shared MySQL');
   const releaseId = safeId(request.releaseId);
   const image = safeImage(request.image);
   const resources = safeResources(request.resources);

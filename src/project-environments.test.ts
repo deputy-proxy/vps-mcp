@@ -85,7 +85,7 @@ it("registers a development-only environment with canonical isolated paths and d
   const result = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
   expect(result.created).toBe(true);
   expect(result.environment).toMatchObject({
-    repositoryId: state.repository.id, repositoryFullName: "acme/demo", sourceBranch: "development", profileVersion: 5,
+    repositoryId: state.repository.id, repositoryFullName: "acme/demo", sourceBranch: "development", profileVersion: 6,
     desiredState: "provisioned", observedState: "provisioned", activeReleaseId: null,
     resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 },
   });
@@ -369,20 +369,16 @@ it("allows an explicit full-vector resize only while the environment is idle", a
   }
 });
 
-it("reserves optional Redis only when explicitly enabled", async () => {
+it("uses the Redis-free v6 baseline and rejects Redis selections", async () => {
   const previousRepository = state.repository;
-  state.repository = { id: "acme-redis-optional-1234567890", fullName: "acme/redis-optional", status: "cloned", persistentEnvironmentPaths: [] };
+  state.repository = { id: "acme-no-redis-baseline-123456", fullName: "acme/no-redis-baseline", status: "cloned", persistentEnvironmentPaths: [] };
   try {
-    const mysqlOnly = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 5 });
-    expect(mysqlOnly.environment.enabledDependencies).toEqual(["mysql"]);
-    expect(mysqlOnly.environment.resources).toEqual({ cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 });
-  } finally { state.repository = previousRepository; }
-  state.repository = { id: "acme-redis-enabled-1234567890", fullName: "acme/redis-enabled", status: "cloned", persistentEnvironmentPaths: [] };
-  try {
-    const withRedis = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 5, enabledDependencies: ["mysql", "redis"] });
-    expect(withRedis.environment.enabledDependencies).toEqual(["mysql", "redis"]);
-    expect(withRedis.environment.resources).toEqual({ cpuMilli: 700, memoryMiB: 1280, pids: 192, diskMiB: 11264 });
-    await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 5, enabledDependencies: ["redis"] })).rejects.toThrow("All required project dependencies must be enabled");
+    const baseline = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
+    expect(baseline.environment.profileVersion).toBe(6);
+    expect(baseline.environment.enabledDependencies).toEqual(["mysql"]);
+    expect(baseline.environment.resources).toEqual({ cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 });
+    await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 6, enabledDependencies: ["mysql", "redis"] as never }))
+      .rejects.toThrow("unique members of the selected service profile");
   } finally { state.repository = previousRepository; }
 });
 
@@ -390,7 +386,7 @@ it("migrates schema-v1 environments without changing identity, resource reservat
   const previousRepository = state.repository;
   state.repository = { id: "acme-registry-migration-123456789", fullName: "acme/registry-migration", status: "cloned", persistentEnvironmentPaths: [] };
   try {
-    const registered = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", enabledDependencies: ["mysql", "redis"] });
+    const registered = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 5, enabledDependencies: ["mysql", "redis"] });
     const registryPath = path.join(state.dataDir, "project-environments", "registry.json");
     const registry = JSON.parse(await fs.readFile(registryPath, "utf8"));
     const item = registry.environments.find((environment: { repositoryId: string }) => environment.repositoryId === state.repository.id);
@@ -819,14 +815,14 @@ it("creates and restores encrypted backups only for the registered project ident
     restoreProjectEnvironmentBackup: vi.fn(async (input: { backupId: string }) => ({ backupId: input.backupId, restored: true, safetyBackupId: "334e5321-b4d7-4d4f-be92-ce56a984adaa" })),
   };
   try {
-    const { environment } = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", enabledDependencies: ["mysql", "redis"] });
+    const { environment } = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 6, enabledDependencies: ["mysql"] });
     await updateProjectEnvironment({ repositoryId: state.repository.id, workloadReleaseId: "134e5321-b4d7-4d4f-be92-ce56a984adaa", workloadIds: [environment.id] });
     await expect(backupProjectEnvironment(state.repository.id, runtime as never, false)).rejects.toThrow("confirm=true");
     const backup = await backupProjectEnvironment(state.repository.id, runtime as never, true);
     expect(backup).toMatchObject({ encrypted: true });
     expect(runtime.createProjectEnvironmentBackup).toHaveBeenCalledWith(expect.objectContaining({
       repositoryId: state.repository.id, environmentId: environment.id, applicationWorkloadId: environment.id,
-      enabledDependencies: ["mysql", "redis"], backupId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      enabledDependencies: ["mysql"], backupId: expect.stringMatching(/^[0-9a-f-]{36}$/),
     }));
     await expect(restoreProjectEnvironmentBackup(state.repository.id, "234e5321-b4d7-4d4f-be92-ce56a984adaa", runtime as never, false)).rejects.toThrow("confirm=true");
     const restored = await restoreProjectEnvironmentBackup(state.repository.id, "234e5321-b4d7-4d4f-be92-ce56a984adaa", runtime as never, true);

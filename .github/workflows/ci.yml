@@ -130,7 +130,7 @@ jobs:
           exit-code: '1'
 
   project-dependency-images:
-    name: Verify and scan pinned MySQL and Redis dependency images
+    name: Verify and scan pinned shared MySQL image
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -154,7 +154,6 @@ jobs:
         run: |
           set -euo pipefail
           docker pull dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1
-          docker pull dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae
       - name: Scan MySQL 8.4.13 for high and critical vulnerabilities
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -164,20 +163,10 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: '1'
-      - name: Scan Redis 8.10.3 for high and critical vulnerabilities
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae
-          version: v0.76.2
-          format: table
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: '1'
       - name: Smoke-test DHI entrypoints, credentials and read-only runtime contracts
         run: |
           scripts/project-dependency-smoke-test.sh \
-            dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1 \
-            dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae
+            dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1
 
   publish-laravel-runtime-image:
     name: Publish immutable Laravel runtime image

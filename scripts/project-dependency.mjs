@@ -6,12 +6,10 @@ import { SHARED_MYSQL_SERVICE } from './shared-project-services.mjs';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REPOSITORY_ID = /^[a-z0-9][a-z0-9._-]{1,199}$/i;
 const IMAGE = /^[a-z0-9][a-z0-9._/:+-]{0,180}@sha256:[a-f0-9]{64}$/i;
-export const APPROVED_PROJECT_SERVICE_IMAGES = Object.freeze([
-  'ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:4eff11ef8eec66dca99e4b3eb9b643918f646bc018926ca540d1898bbd12428b',
-]);
+export const APPROVED_PROJECT_SERVICE_IMAGES = Object.freeze([]);
 export const PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE = Object.freeze({
   profileId: "project-dependency-acceptance",
-  profileVersion: 3,
+  profileVersion: 4,
   repositoryIds: Object.freeze([
     "deputy-proxy-vps-mcp-isolation-a-947747feeb",
     "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
@@ -69,7 +67,7 @@ export function projectDependencyWorkloadId(environmentId, dependency, profileVe
 
 export function assertProjectDependencyContainerCreationAllowed(dependency) {
   if (dependency === 'mysql') throw new Error('Per-project MySQL dependency containers are deprecated; use the centrally managed shared MySQL service');
-  assert(dependency === 'redis', 'Unsupported project dependency container');
+  assert(false, 'Redis project dependency workloads are no longer provisioned by the development/staging baseline');
   return true;
 }
 
@@ -114,8 +112,8 @@ export function buildProjectDependencyCreateArgs(input) {
   assert(REPOSITORY_ID.test(repositoryId), 'Invalid project dependency repository identity');
   assert(UUID.test(environmentId), 'Invalid project dependency environment identity');
   assert(Object.hasOwn(DEPENDENCIES, dependency), 'Unsupported project dependency');
-  assertProjectDependencyContainerCreationAllowed(dependency);
   assert(IMAGE.test(image), 'Dependency image must be pinned by an immutable sha256 digest');
+  assertProjectDependencyContainerCreationAllowed(dependency);
   validateResources(resources);
   validateResources(reservationResources);
   for (const key of ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB']) assert(resources[key] <= reservationResources[key], `Dependency ${key} exceeds the aggregate project reservation`);

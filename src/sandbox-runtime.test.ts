@@ -87,7 +87,8 @@ describe('sandbox runtime request contract', () => {
     }
     const repositoryId = 'deputy-proxy-vps-mcp-isolation-a-947747feeb';
     expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.prepare', repositoryId, environmentId: id, redisEnabled: false })).not.toThrow();
-    expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.prepare', repositoryId, environmentId: id, redisEnabled: 'false' as unknown as boolean })).toThrow('redisEnabled');
+    expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.prepare', repositoryId, environmentId: id, redisEnabled: true })).toThrow('Redis credentials are not provisioned');
+    expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.prepare', repositoryId, environmentId: id, redisEnabled: 'false' as unknown as boolean })).toThrow('Redis credentials are not provisioned');
     expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.inspect', repositoryId, environmentId: id })).not.toThrow();
     expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.revoke', repositoryId, environmentId: id })).not.toThrow();
     expect(() => validateSandboxRuntimeRequest({ operation: 'shared-mysql.project.retire', repositoryId, environmentId: id, confirm: true })).not.toThrow();
@@ -101,21 +102,21 @@ describe('sandbox runtime request contract', () => {
       repositoryId: 'deputy-proxy-vps-mcp-isolation-a-947747feeb',
       environmentId: id,
       mysqlEnabled: false,
-      redisEnabled: true,
+      redisEnabled: false,
     })).not.toThrow();
     expect(() => validateSandboxRuntimeRequest({
       operation: 'project-dependency.prepare-secrets',
       repositoryId: '../invalid',
       environmentId: id,
       mysqlEnabled: false,
-      redisEnabled: true,
+      redisEnabled: false,
     })).toThrow('repository ID');
     expect(() => validateSandboxRuntimeRequest({
       operation: 'project-dependency.prepare-secrets',
       repositoryId: 'repo-123',
       environmentId: 'not-a-uuid',
       mysqlEnabled: false,
-      redisEnabled: true,
+      redisEnabled: false,
     })).toThrow('environment ID');
     expect(() => validateSandboxRuntimeRequest({
       operation: 'project-dependency.prepare-secrets',
@@ -208,7 +209,7 @@ describe('sandbox runtime socket client', () => {
     const adapter = createSandboxRuntimeAdapter(socketPath);
     await adapter.ensureSharedMysqlService();
     await adapter.inspectSharedMysqlService();
-    await adapter.prepareSharedMysqlProject({ repositoryId: 'deputy-proxy-vps-mcp', environmentId: id, redisEnabled: true });
+    await adapter.prepareSharedMysqlProject({ repositoryId: 'deputy-proxy-vps-mcp', environmentId: id, redisEnabled: false });
     await adapter.inspectSharedMysqlProjectDatabase({ repositoryId: 'deputy-proxy-vps-mcp', environmentId: id });
     await adapter.revokeSharedMysqlProjectDatabase({ repositoryId: 'deputy-proxy-vps-mcp', environmentId: id });
     await adapter.retireSharedMysqlProjectDatabase({ repositoryId: 'deputy-proxy-vps-mcp', environmentId: id, confirm: true });
@@ -239,14 +240,14 @@ describe('sandbox runtime socket client', () => {
       repositoryId: 'deputy-proxy-vps-mcp',
       environmentId: id,
       mysqlEnabled: false,
-      redisEnabled: true,
+      redisEnabled: false,
     })).resolves.toMatchObject({ ok: true, createdWithoutReturningValues: true });
     expect(operations).toEqual([{
       operation: 'project-dependency.prepare-secrets',
       repositoryId: 'deputy-proxy-vps-mcp',
       environmentId: id,
       mysqlEnabled: false,
-      redisEnabled: true,
+      redisEnabled: false,
     }]);
   });
 
