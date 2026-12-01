@@ -16,7 +16,8 @@ import { resourceBudget, calculateResourceUsage, evaluateResourceRequest, cleanu
 
 const execFileAsync = promisify(execFile);
 const SOCKET = '/run/vps-sandbox-runtime.sock';
-const QUOTA_SOCKET = '/run/async function configureRedisAcl(record, runtimeId) {
+const QUOTA_SOCKET = '/run/vps-sandbox-quota.sock';
+async function configureRedisAcl(record, runtimeId) {
   assert(record.dependency === 'redis' && typeof record.dependencyMounts?.secrets === 'string', 'Redis secret mount identity is missing');
   const password = (await fs.readFile(path.join(record.dependencyMounts.secrets, 'redis-app-password'), 'utf8')).trim();
   assert(/^[A-Za-z0-9_-]{32,128}$/.test(password), 'Redis application credential file is invalid');
