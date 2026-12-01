@@ -814,18 +814,18 @@ it("replaces only application and project-scoped dependency workloads while pres
     expect(runtime.removeProjectServiceWorkload).toHaveBeenCalledWith({
       workloadId: previousWorkloadId, repositoryId, releaseId, sharedMysqlEnabled: true,
     });
-    expect(runtime.removeProjectDependencyWorkload).toHaveBeenCalledWith({
-      workloadId: expect.any(String), repositoryId, dependency: "redis",
-    });
+    expect(runtime.stopProjectDependencyWorkload).toHaveBeenCalledWith(expect.any(String));
+    expect(runtime.removeProjectDependencyWorkload).not.toHaveBeenCalled();
     expect(runtime.revokeSharedMysqlProjectDatabase).not.toHaveBeenCalled();
     expect(runtime.releaseProjectResources).not.toHaveBeenCalled();
     expect(runtime.cleanupProjectEnvironmentWorkloads).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       removedApplicationWorkloadId: previousWorkloadId,
+      replacementWorkloadId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       sharedMysqlDatabasePreserved: true, projectDataPreserved: true, resourceReservationPreserved: true,
       environment: {
         id: registered.environment.id, desiredState: "stopped", observedState: "stopped",
-        workloadIds: [], workloadReleaseId: null, sharedMysqlDatabaseStatus: "ready",
+        workloadIds: [expect.stringMatching(/^[0-9a-f-]{36}$/)], workloadReleaseId: releaseId, sharedMysqlDatabaseStatus: "ready",
         activeReleaseId: releaseId,
       },
     });

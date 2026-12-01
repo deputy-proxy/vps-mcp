@@ -650,26 +650,30 @@ export async function replaceProjectEnvironmentWorkloads(repositoryId: string, r
       await runtime.removeProjectServiceWorkload({
         workloadId, repositoryId, releaseId: environment.workloadReleaseId, sharedMysqlEnabled,
       });
-      const removedDependencies: Array<{ dependency: "mysql" | "redis"; result: unknown }> = [];
+      const retainedDependencies: Array<{ dependency: "mysql" | "redis"; result: unknown }> = [];
       for (const dependency of ["redis", "mysql"] as const) {
         if (!environment.enabledDependencies.includes(dependency)) continue;
         const definition = profile.dependencies.find((item) => item.name === dependency);
         if (!definition?.imageDigest || definition.scope === "shared") continue;
-        removedDependencies.push({
+        retainedDependencies.push({
           dependency,
-          result: await runtime.removeProjectDependencyWorkload({
-            workloadId: dependencyWorkloadId(environment.id, dependency, environment.profileVersion), repositoryId, dependency,
-          }),
+          result: await runtime.stopProjectDependencyWorkload(
+            dependencyWorkloadId(environment.id, dependency, environment.profileVersion),
+          ),
         });
       }
+      const replacementReleaseId = environment.candidateReleaseId ?? environment.activeReleaseId ?? environment.workloadReleaseId;
+      const replacementWorkloadId = randomUUID();
       await updateEnvironmentRecord({
         repositoryId, desiredState: "stopped", observedState: "stopped",
-        workloadIds: [], workloadReleaseId: null, lastError: null, reconciled: true,
+        workloadIds: [replacementWorkloadId], workloadReleaseId: replacementReleaseId ?? null,
+        lastError: null, reconciled: true,
       });
       return {
         environment: (await inspectProjectEnvironment(repositoryId)).environment,
         removedApplicationWorkloadId: workloadId,
-        removedDependencies,
+        retainedDependencies,
+        replacementWorkloadId,
         sharedMysqlDatabasePreserved: sharedMysqlEnabled && environment.sharedMysqlDatabaseStatus === "ready",
         projectDataPreserved: true,
         resourceReservationPreserved: true,
