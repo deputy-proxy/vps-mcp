@@ -350,7 +350,7 @@ export interface SandboxRuntimeAdapter {
   inspectSharedMysqlProjectDatabase(input: { repositoryId: string; environmentId: string }): Promise<Record<string, unknown>>;
   revokeSharedMysqlProjectDatabase(input: { repositoryId: string; environmentId: string }): Promise<Record<string, unknown>>;
   retireSharedMysqlProjectDatabase(input: { repositoryId: string; environmentId: string; confirm: true }): Promise<Record<string, unknown>>;
-  createProjectDependencyWorkload(input: { workloadId: string; environmentId: string; repositoryId: string; dependency: 'mysql' | 'redis'; image: string; resources: RuntimeResources & { diskMiB: number }; reservationResources: RuntimeResources & { diskMiB: number }; restartPolicy: 'no' | 'always' | 'unless-stopped'; podName: string }): Promise<{ workload: RuntimeWorkloadRecord }>;
+  createProjectDependencyWorkload(input: { workloadId: string; environmentId: string; profileVersion: number; repositoryId: string; dependency: 'mysql' | 'redis'; image: string; resources: RuntimeResources & { diskMiB: number }; reservationResources: RuntimeResources & { diskMiB: number }; restartPolicy: 'no' | 'always' | 'unless-stopped'; podName: string }): Promise<{ workload: RuntimeWorkloadRecord }>;
   inspectProjectDependencyWorkload(workloadId: string): Promise<Record<string, unknown>>;
   startProjectDependencyWorkload(workloadId: string): Promise<Record<string, unknown>>;
   stopProjectDependencyWorkload(workloadId: string): Promise<Record<string, unknown>>;
