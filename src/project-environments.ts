@@ -658,7 +658,7 @@ export async function replaceProjectEnvironmentWorkloads(repositoryId: string, r
         removedDependencies.push({
           dependency,
           result: await runtime.removeProjectDependencyWorkload({
-            workloadId: dependencyWorkloadId(environment.id, dependency), repositoryId, dependency,
+            workloadId: dependencyWorkloadId(environment.id, dependency, environment.profileVersion), repositoryId, dependency,
           }),
         });
       }
