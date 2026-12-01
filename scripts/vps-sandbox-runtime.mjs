@@ -741,6 +741,30 @@ export async function waitForProjectServiceHealth(probe, options = {}) {
   }
   throw new Error('Project-service PHP-FPM health check failed after ' + attempts + ' attempts');
 }
+export function validateProjectServiceContainerSecurity(item, expectedRestartPolicy) {
+  const host = item?.HostConfig ?? {};
+  const config = item?.Config ?? {};
+  const security = Array.isArray(host.SecurityOpt) ? host.SecurityOpt : [];
+  const capDrop = Array.isArray(host.CapDrop) ? host.CapDrop : [];
+  const capAdd = Array.isArray(host.CapAdd) ? host.CapAdd : [];
+  const command = Array.isArray(config.CreateCommand) ? config.CreateCommand : [];
+  const commandDropsAll = command.some((argument, index) =>
+    argument === '--cap-drop=ALL' || (argument === '--cap-drop' && command[index + 1] === 'ALL'));
+  const expandedCapabilityDropList = capDrop.length > 0
+    && capDrop.every((capability) => /^CAP_[A-Z0-9_]+$/.test(capability));
+  const dropsAllCapabilities = capDrop.includes('ALL') || (commandDropsAll && expandedCapabilityDropList);
+  const violations = [];
+  if (host.ReadonlyRootfs !== true) violations.push('root filesystem is not read-only');
+  if (host.Privileged === true) violations.push('container is privileged');
+  if (security.includes('no-new-privileges') !== true && security.includes('no-new-privileges:true') !== true) violations.push('no-new-privileges is missing');
+  if (!security.some((option) => option === 'seccomp=/usr/share/containers/seccomp.json')) violations.push('approved seccomp profile is missing');
+  if (capAdd.length > 0) violations.push('capabilities are added');
+  if (!dropsAllCapabilities) violations.push('all capabilities are not dropped');
+  if (host.RestartPolicy?.Name !== expectedRestartPolicy) violations.push('restart policy does not match the service profile');
+  assert(violations.length === 0, 'Project-service runtime security contract failed: ' + violations.join('; '));
+  return { verified: true };
+}
+
 export function validateProjectServiceCgroupV2Limits(values, resources) {
   const memory = /^\d+$/.test(values.memoryMax) ? BigInt(values.memoryMax) : null;
   const memorySwap = /^\d+$/.test(values.memorySwapMax) ? BigInt(values.memorySwapMax) : null;
