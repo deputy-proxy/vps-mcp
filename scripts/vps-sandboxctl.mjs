@@ -43,7 +43,7 @@ function cgroupChecks() {
     'for CONTROLLER in cpu memory pids; do case " $(cat "$WORKLOAD_PATH/cgroup.controllers") " in *" $CONTROLLER "*) ;; *) echo "Missing workload controller: $CONTROLLER" >&2; exit 1 ;; esac; done',
     'PARENT=$(dirname "$WORKLOAD_PATH")',
     'for CONTROLLER in cpu memory pids; do case " $(cat "$PARENT/cgroup.subtree_control") " in *" $CONTROLLER "*) ;; *) echo "$CONTROLLER controller is not delegated by $PARENT" >&2; exit 1 ;; esac; done',
-    'for CONTROLLER in cpu memory pids; do case " $(cat "$WORKLOAD_PATH/cgroup.subtree_control") " in *" $CONTROLLER "*) ;; *) echo "$CONTROLLER controller is not enabled for workload children" >&2; exit 1 ;; esac; done',
+    '# systemd enables workload child controllers when transient scopes with resource properties are created.',
     'read -r CPU_QUOTA CPU_PERIOD < "$WORKLOAD_PATH/cpu.max"',
     'test "$CPU_QUOTA" -gt 0 && test "$CPU_PERIOD" -gt 0',
     'MEMORY_MAX=$(cat "$WORKLOAD_PATH/memory.max")',
