@@ -195,7 +195,7 @@ export function parseRuntimeRequest(raw) {
     'shared-mysql.project.revoke': ['operation', 'repositoryId', 'environmentId'],
     'shared-mysql.project.retire': ['operation', 'repositoryId', 'environmentId', 'confirm'],
     'project-dependency.prepare-secrets': ['operation', 'repositoryId', 'environmentId', 'mysqlEnabled', 'redisEnabled'],
-    'project-dependency.create': ['operation', 'workloadId', 'environmentId', 'repositoryId', 'dependency', 'image', 'resources', 'reservationResources', 'restartPolicy', 'podName'],
+    'project-dependency.create': ['operation', 'workloadId', 'environmentId', 'profileVersion', 'repositoryId', 'dependency', 'image', 'resources', 'reservationResources', 'restartPolicy', 'podName'],
     'project-dependency.inspect': ['operation', 'workloadId'],
     'project-dependency.start': ['operation', 'workloadId'],
     'project-dependency.stop': ['operation', 'workloadId'],
@@ -246,7 +246,9 @@ export function parseRuntimeRequest(raw) {
     safeId(request.workloadId); safeId(request.environmentId); safeRepositoryId(request.repositoryId);
     assertProjectDependencyContainerCreationAllowed(request.dependency);
     assert(request.restartPolicy === 'no', 'Project dependencies must use restart=no so ordered recovery controls startup');
-    assert(projectDependencyWorkloadId(request.environmentId, request.dependency) === request.workloadId, 'Project dependency workload ID does not match its environment and dependency identity');
+    const dependencyProfileVersion = request.profileVersion ?? 2;
+    assert(Number.isInteger(dependencyProfileVersion) && dependencyProfileVersion >= 1 && dependencyProfileVersion <= 1000, 'Project dependency profile version is invalid');
+    assert(projectDependencyWorkloadId(request.environmentId, request.dependency, dependencyProfileVersion) === request.workloadId, 'Project dependency workload ID does not match its environment and dependency identity');
     safeImage(request.image);
     for (const [label, value] of [['resources', request.resources], ['reservationResources', request.reservationResources]]) {
       assert(value && typeof value === 'object' && !Array.isArray(value), `Dependency ${label} are required`);
@@ -277,7 +279,7 @@ export function parseRuntimeRequest(raw) {
     assert(typeof request.profileId === 'string' && /^[a-z][a-z0-9-]{1,63}$/.test(request.profileId)
       && Number.isInteger(request.profileVersion) && request.profileVersion >= 1 && request.profileVersion <= 1000, 'Project-service profile identity is invalid');
     assert(Array.isArray(request.dependencies) && new Set(request.dependencies.map((item) => item.name)).size === request.dependencies.length
-      && request.dependencies.every((item) => isValidNewProjectServiceDependency(item, request.environmentId)), 'New project-service workloads must use shared MySQL and project-scoped Redis only');
+      && request.dependencies.every((item) => isValidNewProjectServiceDependency(item, request.environmentId, request.profileVersion)), 'New project-service workloads must use shared MySQL and project-scoped Redis only');
     if (request.profileId === 'laravel-php') assert(request.profileVersion >= 5 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'New Laravel workloads require laravel-php@5 or later and the shared MySQL service');
     if (request.profileId === 'project-dependency-acceptance') assert(request.profileVersion >= 2 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'The legacy per-project MySQL acceptance profile is retired; use version 2 with shared MySQL');
     safeImage(request.image);
@@ -522,14 +524,14 @@ async function readRecord(id) {
   assert(record.id === safeId(id), 'Workload record identity mismatch');
   return record;
 }
-function isValidProjectServiceDependency(item, environmentId, allowLegacyMysql = true) {
+function isValidProjectServiceDependency(item, environmentId, allowLegacyMysql = true, profileVersion = 2) {
   if (!item || !['mysql', 'redis'].includes(item.name)) return false;
   if (item.name === 'mysql' && item.serviceId !== undefined) return item.serviceId === SHARED_MYSQL_SERVICE.id && item.workloadId === undefined;
   if (item.name === 'mysql' && !allowLegacyMysql) return false;
-  return item.serviceId === undefined && item.workloadId === projectDependencyWorkloadId(environmentId, item.name);
+  return item.serviceId === undefined && item.workloadId === projectDependencyWorkloadId(environmentId, item.name, profileVersion);
 }
-function isValidNewProjectServiceDependency(item, environmentId) {
-  if (!isValidProjectServiceDependency(item, environmentId, false)) return false;
+function isValidNewProjectServiceDependency(item, environmentId, profileVersion = 2) {
+  if (!isValidProjectServiceDependency(item, environmentId, false, profileVersion)) return false;
   const keys = ['cpuMilli', 'memoryMiB', 'pids', 'diskMiB'];
   if (item.name === 'mysql') return item.serviceId === SHARED_MYSQL_SERVICE.id && item.image === SHARED_MYSQL_SERVICE.image
     && item.scope === 'shared' && item.credentialMode === 'project-database-user'
@@ -578,10 +580,10 @@ async function readWorkloadRecords(options = {}) {
           assert(UUID.test(record.environmentId) && typeof record.profileId === 'string' && /^[a-z][a-z0-9-]{1,63}$/.test(record.profileId)
             && Number.isInteger(record.profileVersion) && record.profileVersion >= 1 && Array.isArray(record.dependencies), 'Project-service environment dependency identity is invalid');
           assert(new Set(record.dependencies.map((item) => item.name)).size === record.dependencies.length
-            && record.dependencies.every((item) => isValidProjectServiceDependency(item, record.environmentId, true)), 'Project-service dependency workload identities are invalid');
+            && record.dependencies.every((item) => isValidProjectServiceDependency(item, record.environmentId, true, record.profileVersion)), 'Project-service dependency workload identities are invalid');
           assert(Boolean(record.projectMounts?.mysqlSocket) === record.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'Project-service shared MySQL dependency and socket mount do not match');
           if ((record.profileId === 'laravel-php' && record.profileVersion >= 5) || (record.profileId === 'project-dependency-acceptance' && record.profileVersion >= 2)) {
-            assert(record.dependencies.every((item) => isValidNewProjectServiceDependency(item, record.environmentId))
+            assert(record.dependencies.every((item) => isValidNewProjectServiceDependency(item, record.environmentId, record.profileVersion))
               && record.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'Shared-service project dependency manifest is invalid');
           }
         }
@@ -611,7 +613,7 @@ async function readWorkloadRecords(options = {}) {
       }
       if (record.workloadType === 'project-dependency') {
         assert(UUID.test(record.environmentId) && ['mysql', 'redis'].includes(record.dependency), 'Project dependency record identity is invalid');
-        assert(projectDependencyWorkloadId(record.environmentId, record.dependency) === record.id, 'Project dependency record ID does not match its environment');
+        assert(projectDependencyWorkloadId(record.environmentId, record.dependency, record.profileVersion ?? 2) === record.id, 'Project dependency record ID does not match its environment');
         assert(record.podName === projectPodName(record.repositoryId), 'Project dependency record pod identity is invalid');
         const expectedMounts = dependencyStagingPaths(record.repositoryId, record.id);
         assert(record.dependencyMounts?.data === expectedMounts.data && record.dependencyMounts?.secrets === expectedMounts.secrets, 'Project dependency record mounts are not canonical');
@@ -2544,8 +2546,10 @@ async function createProjectDependencyWorkload(request) {
   const reservationResources = safeResources(request.reservationResources);
   const restartPolicy = safeRestartPolicy(request.restartPolicy);
   assert(restartPolicy === 'no', 'Project dependencies must use restart=no so ordered recovery controls startup');
-  assert(projectDependencyWorkloadId(environmentId, dependency) === id, 'Project dependency workload identity does not match its environment');
-  const parent = await readRecord(environmentId);
+  const profileVersion = Number.isInteger(request.profileVersion) ? request.profileVersion : 2;
+  assert(projectDependencyWorkloadId(environmentId, dependency, profileVersion) === id, 'Project dependency workload identity does not match its environment');
+  const parent = (await readWorkloadRecords()).find((record) => record.workloadType === 'project-service'
+    && record.repositoryId === repositoryId && record.environmentId === environmentId && record.status !== 'removed');
   validateProjectDependencyDeclaration(parent, { repositoryId, environmentId, dependency, image, resources, reservationResources });
   assert(request.podName === projectPodName(repositoryId), 'Project dependency must join its repository-private pod');
   const reservation = (await readReservations()).find((item) => item.repositoryId === repositoryId && item.status !== 'released');
@@ -2555,7 +2559,7 @@ async function createProjectDependencyWorkload(request) {
   if (existing) {
     assert(existing.workloadType === 'project-dependency' && existing.repositoryId === repositoryId
       && existing.environmentId === environmentId && existing.dependency === dependency
-      && existing.image === image && existing.restartPolicy === restartPolicy
+      && (existing.profileVersion ?? 2) === profileVersion && existing.image === image && existing.restartPolicy === restartPolicy
       && JSON.stringify(existing.resources) === JSON.stringify(resources)
       && JSON.stringify(existing.reservationResources) === JSON.stringify(reservationResources),
     'Project dependency workload ID is already bound to different immutable attributes');
@@ -2592,7 +2596,7 @@ async function createProjectDependencyWorkload(request) {
   const projectPod = await ensureProjectPod(repositoryId);
   const mounts = await stageProjectDependencyMounts(repositoryId, id, dependency);
   const record = {
-    id, workloadType: 'project-dependency', repositoryId, environmentId, dependency,
+    id, workloadType: 'project-dependency', repositoryId, environmentId, profileVersion, dependency,
     podName: projectPod.name, image, imageDigest: image.slice(image.lastIndexOf('@') + 1),
     restartPolicy, runtimeId: null, workspaceMount: null, dependencyMounts: mounts,
     resources, reservationResources, network: 'none', networkPolicy: 'project-private-no-egress',
@@ -2856,10 +2860,10 @@ async function createProjectEnvironmentBackup(request) {
   const actualDependencies = (app.dependencies ?? []).map((item) => item.name).sort();
   const expectedDependencies = [...request.enabledDependencies].sort();
   assert(JSON.stringify(actualDependencies) === JSON.stringify(expectedDependencies)
-    && (app.dependencies ?? []).every((item) => isValidProjectServiceDependency(item, request.environmentId, true)), 'Project backup application dependency set does not match its environment');
+    && (app.dependencies ?? []).every((item) => isValidProjectServiceDependency(item, request.environmentId, true, request.profileVersion)), 'Project backup application dependency set does not match its environment');
   assert(app.projectMounts?.storage, 'Project backup requires the canonical application storage mount');
   await verifyProjectServiceMounts(app.projectMounts, request.repositoryId, app.id, app.releaseId);
-  const mysqlId = projectDependencyWorkloadId(request.environmentId, 'mysql');
+  const mysqlId = projectDependencyWorkloadId(request.environmentId, 'mysql', request.profileVersion);
   const sharedMysql = app.dependencies?.find((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id);
   let mysql = null;
   let mysqlRuntimeId;
@@ -2891,7 +2895,7 @@ async function createProjectEnvironmentBackup(request) {
   const appWasRunning = await inspectContainerState(appRuntimeId) === 'running';
   if (appWasRunning && !mysqlWasRunning) throw new Error('Cannot back up a running application while its MySQL service is stopped');
   if (request.enabledDependencies.includes('redis')) {
-    const redisId = projectDependencyWorkloadId(request.environmentId, 'redis');
+    const redisId = projectDependencyWorkloadId(request.environmentId, 'redis', request.profileVersion);
     const redis = await readRecord(redisId);
     assert(redis.workloadType === 'project-dependency' && redis.repositoryId === request.repositoryId && redis.environmentId === request.environmentId && redis.dependency === 'redis', 'Project backup Redis dependency identity does not match its environment');
     const redisRuntimeId = redis.runtimeId ?? await resolveRuntimeId(redis);
@@ -2951,10 +2955,10 @@ async function restoreProjectEnvironmentBackup(request) {
   const actualDependencies = (app.dependencies ?? []).map((item) => item.name).sort();
   const expectedDependencies = [...request.enabledDependencies].sort();
   assert(JSON.stringify(actualDependencies) === JSON.stringify(expectedDependencies)
-    && (app.dependencies ?? []).every((item) => isValidProjectServiceDependency(item, request.environmentId, true)), 'Project restore application dependency set does not match its environment');
+    && (app.dependencies ?? []).every((item) => isValidProjectServiceDependency(item, request.environmentId, true, request.profileVersion)), 'Project restore application dependency set does not match its environment');
   assert(app.projectMounts?.storage, 'Project restore requires the canonical application storage mount');
   await verifyProjectServiceMounts(app.projectMounts, request.repositoryId, app.id, app.releaseId);
-  const mysqlId = projectDependencyWorkloadId(request.environmentId, 'mysql');
+  const mysqlId = projectDependencyWorkloadId(request.environmentId, 'mysql', request.profileVersion);
   const sharedMysql = app.dependencies?.find((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id);
   let mysql = null;
   let mysqlRuntimeId;
@@ -2978,7 +2982,7 @@ async function restoreProjectEnvironmentBackup(request) {
     await verifyProjectDependency(mysql, mysqlRuntimeId);
     mysqlWasRunning = await inspectContainerState(mysqlRuntimeId) === 'running';
   }
-  const redisId = request.enabledDependencies.includes('redis') ? projectDependencyWorkloadId(request.environmentId, 'redis') : null;
+  const redisId = request.enabledDependencies.includes('redis') ? projectDependencyWorkloadId(request.environmentId, 'redis', request.profileVersion) : null;
   const redis = redisId ? await readRecord(redisId) : null;
   if (redis) assert(redis.workloadType === 'project-dependency' && redis.dependency === 'redis' && redis.repositoryId === request.repositoryId
     && redis.environmentId === request.environmentId, 'Project restore Redis dependency identity does not match its environment');
@@ -3083,7 +3087,7 @@ async function createProjectServiceWorkload(request) {
   const environmentId = safeId(request.environmentId);
   assert(typeof request.profileId === 'string' && /^[a-z][a-z0-9-]{1,63}$/.test(request.profileId) && Number.isInteger(request.profileVersion) && request.profileVersion >= 1 && request.profileVersion <= 1000, 'Project-service profile identity is invalid');
   assert(Array.isArray(request.dependencies) && new Set(request.dependencies.map((item) => item.name)).size === request.dependencies.length
-    && request.dependencies.every((item) => isValidNewProjectServiceDependency(item, environmentId)), 'New project-service workloads must use shared MySQL and project-scoped Redis only');
+    && request.dependencies.every((item) => isValidNewProjectServiceDependency(item, environmentId, request.profileVersion)), 'New project-service workloads must use shared MySQL and project-scoped Redis only');
   if (request.profileId === 'laravel-php') assert(request.profileVersion >= 5 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'New Laravel workloads require laravel-php@5 or later and the shared MySQL service');
   if (request.profileId === 'project-dependency-acceptance') assert(request.profileVersion >= 2 && request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'The legacy per-project MySQL acceptance profile is retired; use version 2 with shared MySQL');
   const releaseId = safeId(request.releaseId);
@@ -3390,11 +3394,11 @@ async function startProjectServiceWorkload(workloadId) {
       const integrity = await verifySharedMySqlProjectDatabase(record.repositoryId, record.environmentId, shared.workload.runtimeId, database);
       dependencyResults.push({ dependency: dependencyName, result: { serviceId: SHARED_MYSQL_SERVICE.id, status: shared.workload.status, database: database.database, integrity } });
     } else {
-      assert(dependency.workloadId === projectDependencyWorkloadId(record.environmentId, dependencyName),
+      assert(dependency.workloadId === projectDependencyWorkloadId(record.environmentId, dependencyName, record.profileVersion),
         'Project-service dependency identity does not match its registered environment');
       const dependencyRecord = await readRecord(dependency.workloadId);
       assert(dependencyRecord.workloadType === 'project-dependency' && dependencyRecord.repositoryId === record.repositoryId
-        && dependencyRecord.environmentId === record.environmentId && dependencyRecord.dependency === dependencyName
+        && dependencyRecord.environmentId === record.environmentId && (dependencyRecord.profileVersion ?? 2) === record.profileVersion && dependencyRecord.dependency === dependencyName
         && dependencyRecord.status !== 'removed', `Required project ${dependencyName} workload is missing or has a mismatched identity`);
       dependencyResults.push({ dependency: dependencyName, result: await startProjectDependencyWorkload(dependencyRecord.id) });
     }

@@ -74,7 +74,7 @@ export function assertProjectDependencyContainerCreationAllowed(dependency) {
 }
 
 export function validateProjectDependencyDeclaration(parent, request) {
-  assert(parent?.workloadType === 'project-service' && parent.id === request.environmentId
+  assert(parent?.workloadType === 'project-service'
     && parent.environmentId === request.environmentId && parent.repositoryId === request.repositoryId
     && parent.status !== 'removed', 'Project dependency must belong to an active registered project-service environment');
   assert(Array.isArray(parent.dependencies), 'Project-service record is missing its dependency manifest');

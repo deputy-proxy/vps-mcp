@@ -63,6 +63,8 @@ describe('project dependency runtime contract', () => {
     };
     const request = { repositoryId, environmentId, dependency: 'mysql', image: APPROVED_PROJECT_DEPENDENCY_IMAGES[0], resources: sharedResources, reservationResources: parent.reservationResources };
     expect(validateProjectDependencyDeclaration(parent, request)).toBe(true);
+    expect(validateProjectDependencyDeclaration({ ...parent, id: '334e5321-b4d7-4d4f-be92-ce56a984adaa' }, request)).toBe(true);
+    expect(projectDependencyWorkloadId(environmentId, 'redis', 3)).not.toBe(projectDependencyWorkloadId(environmentId, 'redis', 2));
     expect(() => validateProjectDependencyDeclaration(parent, { ...request, dependency: 'redis' })).toThrow('not declared');
     expect(() => validateProjectDependencyDeclaration(parent, { ...request, repositoryId: 'another-repo' })).toThrow('registered project-service');
     expect(() => validateProjectDependencyDeclaration({ ...parent, status: 'removed' }, request)).toThrow('registered project-service');
