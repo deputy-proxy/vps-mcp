@@ -12,10 +12,15 @@ describe('privileged runtime helper command construction', () => {
     expect(args).toContain('--property=Delegate=cpu memory pids');
     expect(args).toContain('--property=DelegateSubgroup=init.scope');
     expect(args).toContain('--property=NoNewPrivileges=no');
+    expect(args).toContain('--setenv=SANDBOX_UID=995');
+    expect(args).toContain('--setenv=WORKLOAD_SLICE=vps.slice');
     expect(script).toContain('EXPECTED_INVOCATION=$(systemctl show');
     expect(script).toContain('WORKLOAD_SLICE=vps.slice');
     expect(script).toContain('systemctl --user show');
     expect(script).toContain('EXPECTED_WORKLOAD_CGROUP=');
+    expect(script).toContain('UNIT=\"${VPS_SANDBOXCTL_UNIT:?missing transient unit identity}\"');
+    expect(script).toContain('EXPECTED_WORKLOAD_CGROUP=\"/user.slice/user-${SANDBOX_UID}.slice/user@${SANDBOX_UID}.service/${WORKLOAD_SLICE}\"');
+    expect(script).toContain('export VPS_SANDBOXCTL_CGROUP=\"$WORKLOAD_CGROUP/vps-mcp\"');
     expect(script).toContain('cpu.max');
     expect(script).toContain('memory.max');
     expect(script).toContain('pids.max');

@@ -209,6 +209,99 @@ it("allows an explicit profile change only for an idle allowlisted acceptance re
   }
 });
 
+it("reactivates a fully deprovisioned environment through an explicit profile upgrade without retiring retained data", async () => {
+  const previousRepository = state.repository;
+  state.repository = {
+    id: "deputy-proxy-vps-mcp-isolation-a-947747feeb",
+    fullName: "deputy-proxy/vps-mcp-isolation-a",
+    status: "cloned",
+    persistentEnvironmentPaths: [],
+  };
+  try {
+    const resources = { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 };
+    const first = await registerProjectEnvironment({
+      repositoryId: state.repository.id,
+      profileId: "project-dependency-acceptance",
+      profileVersion: 2,
+      resources,
+    });
+    const releaseId = "a0000000-0000-4000-8000-000000000001";
+    await updateProjectEnvironment({
+      repositoryId: state.repository.id,
+      desiredState: "deprovisioned",
+      observedState: "deprovisioned",
+      activeReleaseId: releaseId,
+      workloadIds: [],
+      workloadReleaseId: null,
+      sharedMysqlDatabaseStatus: "revoked",
+    });
+
+    const reactivated = await registerProjectEnvironment({
+      repositoryId: state.repository.id,
+      profileId: "project-dependency-acceptance",
+      profileVersion: 3,
+      enabledDependencies: ["mysql"],
+      resources,
+    });
+
+    expect(reactivated).toMatchObject({
+      created: false,
+      profileUpdated: true,
+      resourcesUpdated: true,
+      reactivated: true,
+      environment: {
+        id: first.environment.id,
+        profileVersion: 3,
+        desiredState: "provisioned",
+        observedState: "provisioned",
+        activeReleaseId: releaseId,
+        workloadIds: [],
+        workloadReleaseId: null,
+        sharedMysqlDatabaseStatus: "revoked",
+        resources,
+      },
+    });
+    expect(reactivated.environment.dataPath).toBe(first.environment.dataPath);
+    expect(reactivated.environment.storagePath).toBe(first.environment.storagePath);
+  } finally {
+    state.repository = previousRepository;
+  }
+});
+
+it("rejects deprovisioned-environment reactivation until stale workload identities are cleared", async () => {
+  const previousRepository = state.repository;
+  state.repository = {
+    id: "deputy-proxy-vps-mcp-isolation-a-947747feeb",
+    fullName: "deputy-proxy/vps-mcp-isolation-a",
+    status: "cloned",
+    persistentEnvironmentPaths: [],
+  };
+  try {
+    const first = await registerProjectEnvironment({
+      repositoryId: state.repository.id,
+      profileId: "project-dependency-acceptance",
+      profileVersion: 2,
+      resources: { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 },
+    });
+    await updateProjectEnvironment({
+      repositoryId: state.repository.id,
+      desiredState: "deprovisioned",
+      observedState: "deprovisioning",
+      workloadIds: [first.environment.id],
+      workloadReleaseId: "a0000000-0000-4000-8000-000000000001",
+    });
+    await expect(registerProjectEnvironment({
+      repositoryId: state.repository.id,
+      profileId: "project-dependency-acceptance",
+      profileVersion: 3,
+      enabledDependencies: ["mysql"],
+      resources: { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 },
+    })).rejects.toThrow("A deprovisioned environment can be reactivated only after every workload is removed");
+  } finally {
+    state.repository = previousRepository;
+  }
+});
+
 it("rejects an acceptance profile change while an application workload is registered", async () => {
   const previousRepository = state.repository;
   state.repository = {
