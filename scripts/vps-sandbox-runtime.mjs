@@ -1505,7 +1505,8 @@ export function buildContainerCreateArgs({ id, workloadType, repositoryId, workt
     '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
     ...(workspaceMount ? ['--mount', 'type=bind,src=' + (workspaceMount.stagedPath ?? workspaceMount.path) + ',dst=/workspace,' + (workspaceMount.access === 'read-only' ? 'ro' : 'rw')] : []),
     ...(projectMounts ? [
-      '--mount', 'type=bind,src=' + projectMounts.release + ',dst=/app,ro,nosuid,nodev',
+      // The parent must be rw for OCI to prepare nested storage/cache/log mounts. Host ACLs keep application code read-only to UID 10001.
+      '--mount', 'type=bind,src=' + projectMounts.release + ',dst=/app,rw,nosuid,nodev',
       '--mount', 'type=bind,src=' + projectMounts.storage + ',dst=/app/storage,rw,nosuid,nodev',
       '--mount', 'type=bind,src=' + projectMounts.cache + ',dst=/app/bootstrap/cache,rw,nosuid,nodev',
       '--mount', 'type=bind,src=' + projectMounts.logs + ',dst=/app/storage/logs,rw,nosuid,nodev',
@@ -1795,7 +1796,7 @@ export function isLegacyProjectRuntimeEnvMountContract(value, projectMounts) {
 export function validateProjectServiceContainerMounts(value, projectMounts) {
   assert(value && typeof value === 'object' && Array.isArray(value.Mounts), 'Project-service inspection is missing its mount inventory');
   const expected = [
-    { source: projectMounts.release, destination: '/app', readWrite: false },
+    { source: projectMounts.release, destination: '/app', readWrite: true },
     { source: projectMounts.storage, destination: '/app/storage', readWrite: true },
     { source: projectMounts.cache, destination: '/app/bootstrap/cache', readWrite: true },
     { source: projectMounts.logs, destination: '/app/storage/logs', readWrite: true },
