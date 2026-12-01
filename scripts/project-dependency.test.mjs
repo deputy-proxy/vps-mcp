@@ -49,7 +49,7 @@ describe('project dependency runtime contract', () => {
     expect(DEPENDENCIES.mysql.secretFiles).toEqual(['mysql-root-password', 'mysql-root.cnf']);
     expect(DEPENDENCIES.mysql.hostSecretFiles).toContain('initialize.sql');
     expect(DEPENDENCIES.mysql.hostSecretFiles).toEqual(['initialize.sql']);
-    expect(DEPENDENCIES.redis.secretFiles).toEqual(['redis-users.acl', 'redis.conf']);
+    expect(DEPENDENCIES.redis.secretFiles).toEqual(['redis-users.acl']);
     expect(DEPENDENCIES.redis.hostSecretFiles).toEqual(['redis-app-password']);
   });
 
