@@ -71,7 +71,7 @@ describe('project dependency runtime contract', () => {
 
   it('derives deterministic, distinct dependency workload identities', () => {
     expect(projectDependencyWorkloadId(environmentId, 'mysql')).toBe(mysqlId);
-    expect(projectDependencyWorkloadId(environmentId, 'mysql')).not.toBe(projectDependencyWorkloadId(environmentId, 'redis'));
+    expect(projectDependencyWorkloadId(environmentId, 'mysql')).not.toBe(projectDependencyWorkloadId(environmentId, 'redis', 3));
     expect(() => projectDependencyWorkloadId('bad', 'mysql')).toThrow('Invalid project environment identity');
   });
 
@@ -96,7 +96,7 @@ describe('project dependency runtime contract', () => {
       'dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1',
       'dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae',
     ]);
-    const redisId = projectDependencyWorkloadId(environmentId, 'redis');
+    const redisId = projectDependencyWorkloadId(environmentId, 'redis', 3);
     const mounts = dependencyStagingPaths(repositoryId, redisId);
     const args = buildProjectDependencyCreateArgs({
       workloadId: redisId, repositoryId, environmentId, dependency: 'redis', image: APPROVED_PROJECT_DEPENDENCY_IMAGES[1],
@@ -116,7 +116,7 @@ describe('project dependency runtime contract', () => {
   });
 
   it('fails closed for unpinned images, wrong mounts, wrong pod and over-reservation', () => {
-    const redisId = projectDependencyWorkloadId(environmentId, 'redis');
+    const redisId = projectDependencyWorkloadId(environmentId, 'redis', 3);
     const mounts = dependencyStagingPaths(repositoryId, redisId);
     const redisImage = APPROVED_PROJECT_DEPENDENCY_IMAGES[1];
     const redisResources = { cpuMilli: 200, memoryMiB: 256, pids: 64, diskMiB: 1024 };
@@ -129,7 +129,7 @@ describe('project dependency runtime contract', () => {
   });
 
   it('passes canonical secret mounts into Redis runtime inspection and validates them', () => {
-    const redisId = projectDependencyWorkloadId(environmentId, 'redis');
+    const redisId = projectDependencyWorkloadId(environmentId, 'redis', 3);
     const redisImage = APPROVED_PROJECT_DEPENDENCY_IMAGES[1];
     const mounts = dependencyStagingPaths(repositoryId, redisId);
     const record = { id: redisId, repositoryId, environmentId, dependency: 'redis', image: redisImage, dependencyMounts: mounts };
