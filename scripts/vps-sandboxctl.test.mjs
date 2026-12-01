@@ -24,6 +24,8 @@ describe('privileged runtime helper command construction', () => {
     expect(script).toContain('cpu.max');
     expect(script).toContain('memory.max');
     expect(script).toContain('pids.max');
+    expect(script).toContain('systemd enables workload child controllers when transient scopes with resource properties are created');
+    expect(script).not.toContain('controller is not enabled for workload children');
     expect(script).toContain('vps.slice');
     expect(script).toContain('--cgroup-manager=systemd');
     expect(script).toContain('--cgroup-parent=\"$VPS_SANDBOXCTL_CGROUP\"');
