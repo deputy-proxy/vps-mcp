@@ -109,7 +109,7 @@ it("keeps the original shared infrastructure acceptance profile immutable and ad
   const v3 = getServiceProfile("project-dependency-acceptance", 3);
   expect(v3).toMatchObject({
     version: 3, readiness: "deployable",
-    runtime: { imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:5e7c277cf4a448506945319c6a460b4fcfcb02d91d435e01551376688f4142b6496" },
+    runtime: { imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:5e7c277cf4a448506945319c6a460b4bfcfcb02d91d435e01551376688f4142b6496" },
     acceptanceRepositoryIds: [
       "deputy-proxy-vps-mcp-isolation-a-947747feeb",
       "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
