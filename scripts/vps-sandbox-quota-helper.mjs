@@ -595,7 +595,8 @@ export function stageProjectServiceMounts(repositoryId,workloadId,releaseId,shar
  const created=[];
  try{
   grantProjectRuntimeAccess(repositoryId,releaseId);
-  for(const key of keys){const source=key==='mysqlSocket'?sharedMysqlSocketRoot:sources[key];if(mountProjectPath(source,targets[key],key==='release'||key==='runtimeConfig'||key==='mysqlSocket'))created.push(key);}
+  // Keep the release bind writable at the mount layer so OCI can prepare nested /app mountpoints. The mapped app UID remains read-only there through the ACL plan above.
+  for(const key of keys){const source=key==='mysqlSocket'?sharedMysqlSocketRoot:sources[key];if(mountProjectPath(source,targets[key],key==='runtimeConfig'||key==='mysqlSocket'))created.push(key);}
  }catch(error){
   for(const key of created.reverse()){
    const target=targets[key];
