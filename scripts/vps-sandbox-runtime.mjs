@@ -23,9 +23,9 @@ async function configureRedisAcl(record, runtimeId) {
   assert(/^[A-Za-z0-9_-]{32,128}$/.test(password), 'Redis application credential file is invalid');
   // The DHI image ships only its bundled immutable config. Configure the
   // project-local ACL through Redis' protocol, keeping credentials on stdin.
-  const input = `ACL SETUSER default off\\nACL SETUSER app reset on >${password} ~* &* +@all\\n`;
+  const input = `ACL SETUSER default off\nACL SETUSER app reset on >${password} ~* &* +@all\n`;
   const result = await runPodmanWithInput(['exec', '-i', runtimeId, 'redis-cli'], input, 10_000, 8192);
-  const output = result.stdout.trim().split('\\n');
+  const output = result.stdout.trim().split('\n');
   assert(output.length === 2 && output.every((line) => line === 'OK'), 'Redis project ACL configuration did not return OK');
   return true;
 }
