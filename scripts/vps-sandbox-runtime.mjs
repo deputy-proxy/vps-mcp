@@ -98,8 +98,9 @@ async function createProjectDependencyWorkload(request) {
   assert(admission.allowed, admission.reasons.join('; '));
   const projectPod = await ensureProjectPod(repositoryId);
   const mounts = await stageProjectDependencyMounts(repositoryId, id, dependency);
+  const parentProfile = await readRecord(environmentId);
   const record = {
-    id, workloadType: 'project-dependency', repositoryId, environmentId, dependency,
+    id, workloadType: 'project-dependency', repositoryId, environmentId, profileVersion: parentProfile.profileVersion ?? 2, dependency,
     podName: projectPod.name, image, imageDigest: image.slice(image.lastIndexOf('@') + 1),
     restartPolicy, runtimeId: null, workspaceMount: null, dependencyMounts: mounts,
     resources, reservationResources, network: 'none', networkPolicy: 'project-private-no-egress',
