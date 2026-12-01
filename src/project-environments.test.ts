@@ -699,6 +699,48 @@ it("retains workload identity and reservation until interrupted start, stop and 
   }
 });
 
+it("removes project dependencies before the app pod during deprovision while preserving shared MySQL ordering", async () => {
+  const previousRepository = state.repository;
+  state.repository = {
+    id: "deputy-proxy-vps-mcp-isolation-a-947747feeb", fullName: "deputy-proxy/vps-mcp-isolation-a", status: "cloned",
+    persistentEnvironmentPaths: [],
+  };
+  try {
+    await fs.rm(path.join(state.dataDir, "project-environments"), { recursive: true, force: true });
+    const repositoryId = state.repository.id;
+    const { environment } = await registerProjectEnvironment({
+      repositoryId, profileId: "project-dependency-acceptance", profileVersion: 2,
+      enabledDependencies: ["mysql", "redis"],
+      resources: { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 },
+    });
+    const releaseId = "a0000000-0000-4000-8000-000000000001";
+    await fs.mkdir(path.join(environment.releasesPath, releaseId), { recursive: true });
+    await setProjectEnvironmentRelease({ repositoryId, releaseId, channel: "active" });
+    await updateProjectEnvironment({
+      repositoryId, desiredState: "stopped", observedState: "stopped",
+      workloadIds: [environment.id], workloadReleaseId: releaseId,
+      sharedMysqlDatabaseStatus: "ready", reconciled: true,
+    });
+    const runtime = dependencyRuntimeMocks();
+    const result = await deprovisionProjectEnvironment(repositoryId, runtime as never);
+    const redisRemovalOrder = runtime.removeProjectDependencyWorkload.mock.invocationCallOrder[0] ?? 0;
+    const appRemovalOrder = runtime.removeProjectServiceWorkload.mock.invocationCallOrder[0] ?? 0;
+    const mysqlRevocationOrder = runtime.revokeSharedMysqlProjectDatabase.mock.invocationCallOrder[0] ?? 0;
+    expect(runtime.removeProjectDependencyWorkload).toHaveBeenCalledWith({
+      workloadId: expect.any(String), repositoryId, dependency: "redis",
+    });
+    expect(redisRemovalOrder).toBeLessThan(appRemovalOrder);
+    expect(appRemovalOrder).toBeLessThan(mysqlRevocationOrder);
+    expect(runtime.stopProjectDependencyWorkload).not.toHaveBeenCalled();
+    expect(result.environment).toMatchObject({
+      desiredState: "deprovisioned", observedState: "deprovisioned",
+      workloadIds: [], workloadReleaseId: null, sharedMysqlDatabaseStatus: "revoked",
+    });
+  } finally {
+    state.repository = previousRepository;
+  }
+});
+
 it("keeps provisioning blocked while the Laravel profile remains definition-only", async () => {
   const previousRepository = state.repository;
   state.repository = {
@@ -901,11 +943,16 @@ it("replaces only application and project-scoped dependency workloads while pres
     });
     const runtime = dependencyRuntimeMocks();
     const result = await replaceProjectEnvironmentWorkloads(repositoryId, runtime as never);
+    expect(runtime.removeProjectDependencyWorkload).toHaveBeenCalledWith({
+      workloadId: expect.any(String), repositoryId, dependency: "redis",
+    });
     expect(runtime.removeProjectServiceWorkload).toHaveBeenCalledWith({
       workloadId: previousWorkloadId, repositoryId, releaseId, sharedMysqlEnabled: true,
     });
-    expect(runtime.stopProjectDependencyWorkload).toHaveBeenCalledWith(expect.any(String));
-    expect(runtime.removeProjectDependencyWorkload).not.toHaveBeenCalled();
+    expect((runtime.removeProjectDependencyWorkload.mock.invocationCallOrder[0] ?? 0)).toBeLessThan(
+      (runtime.removeProjectServiceWorkload.mock.invocationCallOrder[0] ?? 0),
+    );
+    expect(runtime.stopProjectDependencyWorkload).not.toHaveBeenCalled();
     expect(runtime.revokeSharedMysqlProjectDatabase).not.toHaveBeenCalled();
     expect(runtime.releaseProjectResources).not.toHaveBeenCalled();
     expect(runtime.cleanupProjectEnvironmentWorkloads).not.toHaveBeenCalled();

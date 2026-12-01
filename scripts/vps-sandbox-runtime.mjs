@@ -1957,6 +1957,29 @@ async function removeLegacyProjectServiceForReprovision(record, runtimeId) {
   return { removedRuntimeId: runtimeId, podRemoved: true };
 }
 
+async function assertProjectPodMembersHaveDurableRecords(repositoryId, members) {
+  const [records, containers] = await Promise.all([readWorkloadRecords(), listManagedContainers()]);
+  const recordById = new Map(records.map((record) => [record.id, record]));
+  const matchedWorkloadIds = new Set();
+  for (const member of members) {
+    const matches = containers.filter((container) => container.containerId === member.id);
+    assert(matches.length === 1, 'SANDBOX_CAPACITY_UNKNOWN: project pod member is not uniquely represented in managed container inventory');
+    const container = matches[0];
+    const record = recordById.get(container.workloadId);
+    assert(container.repositoryId === repositoryId && record
+      && record.repositoryId === repositoryId && record.status !== 'removed'
+      && record.workloadType === container.workloadType && !matchedWorkloadIds.has(record.id),
+    'SANDBOX_CAPACITY_UNKNOWN: project pod contains a workload container without a matching active durable record');
+    matchedWorkloadIds.add(record.id);
+    if (record.workloadType === 'project-dependency') {
+      assert(record.dependency === container.dependency, 'SANDBOX_CAPACITY_UNKNOWN: project dependency container identity does not match its durable record');
+    }
+    if (record.workloadType === 'project-service') {
+      assert(record.releaseId === container.releaseId, 'SANDBOX_CAPACITY_UNKNOWN: project-service container release does not match its durable record');
+    }
+  }
+}
+
 async function removeProjectPodIfEmpty(repositoryId) {
   const name = projectPodName(repositoryId);
   if (!(await projectPodExists(repositoryId))) return { removed: false, notFound: true };
@@ -1969,7 +1992,10 @@ async function removeProjectPodIfEmpty(repositoryId) {
   try { infra = JSON.parse(infraResult.stdout.trim()); } catch { throw new Error('Podman returned invalid project pod infra inspection JSON'); }
   validateProjectPodInfraInspection(infra, pod);
   const members = pod.containers.filter((container) => container.id !== pod.infraContainerId);
-  assert(members.length === 0, 'Project pod still contains workload containers; refusing to remove its private network namespace');
+  if (members.length > 0) {
+    await assertProjectPodMembersHaveDurableRecords(repositoryId, members);
+    return { removed: false, remainingWorkloadCount: members.length };
+  }
   const removed = await runPodman(['pod', 'rm', '--force', name], 30_000);
   return { removed: true, output: removed.stdout.trim() };
 }
@@ -2707,8 +2733,9 @@ async function removeProjectDependencyWorkload(request) {
   if (!record) {
     const containers = await listManagedContainers();
     assert(!containers.some((item) => item.workloadId === request.workloadId || item.name === 'vps-wl-' + request.workloadId), 'Dependency record is missing but its container still exists; operator review is required');
+    const podRemoval = await removeProjectPodIfEmpty(request.repositoryId);
     await unstageProjectDependencyMounts(request.repositoryId, request.workloadId, request.dependency);
-    return { workload: null, removed: true, notFound: true };
+    return { workload: null, removed: true, notFound: true, podRemoved: podRemoval.removed };
   }
   assert(record.workloadType === 'project-dependency' && record.repositoryId === request.repositoryId && record.dependency === request.dependency,
     'Project dependency removal identity does not match its durable record');
@@ -2718,10 +2745,10 @@ async function removeProjectDependencyWorkload(request) {
     if (state === 'running') await runPodman(['stop', '--time', '10', runtimeId], 30_000);
     await runPodman(['rm', '--force', runtimeId], 30_000).catch((error) => { if (!isContainerNotFound(error)) throw error; });
   }
-  const podRemoval = await removeProjectPodIfEmpty(record.repositoryId);
-  await unstageProjectDependencyMounts(record.repositoryId, record.id, record.dependency);
   const removed = { ...record, runtimeId: null, status: 'removed', desiredState: 'stopped', updatedAt: new Date().toISOString() };
   await writeRecord(removed);
+  const podRemoval = await removeProjectPodIfEmpty(record.repositoryId);
+  await unstageProjectDependencyMounts(record.repositoryId, record.id, record.dependency);
   await appendAudit('project-dependency.removed', { workloadId: record.id, repositoryId: record.repositoryId, dependency: record.dependency, podRemoved: podRemoval.removed, persistentDataPreserved: record.dependency === 'mysql' });
   return { workload: removed, removed: true, podRemoved: podRemoval.removed };
 }

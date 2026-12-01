@@ -919,6 +919,27 @@ describe('Redis dependency startup authentication', () => {
   });
 });
 
+describe('project pod removal with remaining managed members', () => {
+  it('keeps the pod namespace while other active project workloads remain and requires durable identity matches', async () => {
+    const source = await fs.readFile(new URL('./vps-sandbox-runtime.mjs', import.meta.url), 'utf8');
+    const removal = source.slice(source.indexOf('async function removeProjectPodIfEmpty'), source.indexOf('async function prepareSharedMysqlServiceSecrets'));
+    expect(removal).toContain('if (members.length > 0)');
+    expect(removal).toContain('await assertProjectPodMembersHaveDurableRecords(repositoryId, members)');
+    expect(removal).toContain('remainingWorkloadCount: members.length');
+    const accounting = source.slice(source.indexOf('async function assertProjectPodMembersHaveDurableRecords'), source.indexOf('async function removeProjectPodIfEmpty'));
+    expect(accounting).toContain("record.status !== 'removed'");
+    expect(accounting).toContain('record.workloadType === container.workloadType');
+    expect(accounting).toContain('record.dependency === container.dependency');
+    expect(accounting).toContain('record.releaseId === container.releaseId');
+  });
+
+  it('records a dependency as removed before evaluating whether its shared project pod is empty', async () => {
+    const source = await fs.readFile(new URL('./vps-sandbox-runtime.mjs', import.meta.url), 'utf8');
+    const removal = source.slice(source.indexOf('async function removeProjectDependencyWorkload'), source.indexOf('export function projectDependencyBootRecoveryAction'));
+    expect(removal.indexOf('await writeRecord(removed)')).toBeLessThan(removal.indexOf('await removeProjectPodIfEmpty(record.repositoryId)'));
+  });
+});
+
 describe('project dependency stop identity validation', () => {
   it('validates a project dependency against its own pod instead of the shared MySQL service identity', async () => {
     const source = await fs.readFile(new URL('./vps-sandbox-runtime.mjs', import.meta.url), 'utf8');

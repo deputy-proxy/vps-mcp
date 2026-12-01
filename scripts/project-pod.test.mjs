@@ -175,9 +175,9 @@ describe('project-private Podman pod contract', () => {
   });
 
   it('allows safe removal of an empty legacy pod with extra shared namespaces', () => {
-    const legacy = { ...pod, SharedNamespaces: ['ipc', 'net', 'uts'] };
+    const legacy = { ...pod, SharedNamespaces: ['ipc', 'net', 'uts'], Containers: [{ Id: pod.InfraContainerID, State: 'created' }] };
     expect(validateProjectPodRemovalInspection(legacy, repositoryId)).toMatchObject({
-      name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID, containers: [],
+      name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID, containers: [{ id: pod.InfraContainerID, state: 'created' }],
     });
     expect(() => validateProjectPodInspection(legacy, repositoryId)).toThrow('share only');
   });
@@ -209,7 +209,7 @@ describe('project-private Podman pod contract', () => {
   });
 
   it('allows a legacy cgroup parent only for removal, never for normal pod validation', () => {
-    const legacy = { ...pod, CgroupParent: `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp` };
+    const legacy = { ...pod, CgroupParent: `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp`, Containers: [{ Id: pod.InfraContainerID, State: 'created' }] };
     expect(validateProjectPodRemovalInspection(legacy, repositoryId)).toMatchObject({
       name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID,
     });
@@ -225,7 +225,9 @@ describe('project-private Podman pod contract', () => {
       ...pod, InfraConfig: { HostNetwork: false, PortBindings: { '3306/tcp': [{ HostPort: '3306' }] } },
     }, repositoryId)).toThrow('publish host ports');
     expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: 'bad' }] }, repositoryId)).toThrow('invalid ID');
-    expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: 'c'.repeat(64) }] }, repositoryId)).toThrow('still contains workload containers');
+    expect(validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: pod.InfraContainerID }, { Id: 'c'.repeat(64), State: 'exited' }] }, repositoryId)).toMatchObject({ containers: [{ id: pod.InfraContainerID }, { id: 'c'.repeat(64), state: 'exited' }] });
+    expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: pod.InfraContainerID }, { Id: pod.InfraContainerID }] }, repositoryId)).toThrow('duplicate container identities');
+    expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: 'c'.repeat(64) }] }, repositoryId)).toThrow('exactly one infrastructure container');
   });
 
   it('verifies the infra container uses the private project-scoped keep-id mapping', () => {
