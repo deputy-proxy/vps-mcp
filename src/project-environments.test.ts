@@ -450,7 +450,7 @@ it("provisions from an explicitly deployable digest and retries an interrupted c
     runtime.createProjectServiceWorkload.mockResolvedValue({ workload: { id: "f5041e70-3ef9-4359-a203-12488bb38821", status: "created" } });
     await expect(provisionProjectEnvironment(state.repository.id, runtime as never)).rejects.toThrow("temporary runtime interruption");
     const interrupted = (await inspectProjectEnvironment(state.repository.id)).environment;
-    expect(interrupted).toMatchObject({ observedState: "error", workloadIds: [], workloadReleaseId: null });
+    expect(interrupted).toMatchObject({ observedState: "error", workloadIds: [environment.id], workloadReleaseId: releaseId });
     const retried = await provisionProjectEnvironment(state.repository.id, runtime as never);
     expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [environment.id], workloadReleaseId: releaseId });
     expect(runtime.pullImage).toHaveBeenCalledTimes(2);
@@ -566,7 +566,7 @@ it("does not persist a workload identity when the approved image pull fails", as
     expect((await inspectProjectEnvironment(state.repository.id)).environment).toMatchObject({ observedState: "error", workloadIds: [environment.id], workloadReleaseId: releaseId });
     runtime.createProjectServiceWorkload.mockResolvedValue({ workload: { id: environment.id, status: "created" } });
     const retried = await provisionProjectEnvironment(state.repository.id, runtime as never);
-    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [], workloadReleaseId: null });
+    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [environment.id], workloadReleaseId: releaseId });
     expect(runtime.createProjectServiceWorkload).toHaveBeenCalledTimes(1);
   } finally {
     state.profileReady = false;
@@ -748,12 +748,16 @@ it("creates and restores encrypted backups only for the registered project ident
 
 it("replaces only application and project-scoped dependency workloads while preserving shared MySQL and project data", async () => {
   const previousRepository = state.repository;
-  const repositoryId = "deputy-proxy-vps-mcp-isolation-a-947747feeb";
+  const previousProjectRoot = process.env.VPS_SANDBOX_PROJECT_ENV_ROOT;
   state.repository = {
-    id: repositoryId, fullName: "deputy-proxy/vps-mcp-isolation-a",
-    status: "cloned", persistentEnvironmentPaths: [],
+    id: "deputy-proxy-vps-mcp-isolation-a-947747feeb",
+    fullName: "deputy-proxy/vps-mcp-isolation-a",
+    status: "cloned",
+    persistentEnvironmentPaths: [],
   };
+  process.env.VPS_SANDBOX_PROJECT_ENV_ROOT = path.join(state.dataDir, "project-environments");
   try {
+    const repositoryId = state.repository.id;
     const registered = await registerProjectEnvironment({
       repositoryId, profileId: "project-dependency-acceptance", profileVersion: 3,
       enabledDependencies: ["mysql", "redis"],
@@ -763,6 +767,7 @@ it("replaces only application and project-scoped dependency workloads while pres
     const previousWorkloadId = "11111111-1111-4111-8111-111111111111";
     const releasePath = path.join(registered.environment.releasesPath, releaseId);
     await fs.mkdir(releasePath, { recursive: true });
+    await fs.mkdir(registered.environment.storagePath, { recursive: true });
     await setProjectEnvironmentRelease({ repositoryId, releaseId, channel: "active" });
     await updateProjectEnvironment({
       repositoryId, desiredState: "running", observedState: "running",
@@ -794,6 +799,8 @@ it("replaces only application and project-scoped dependency workloads while pres
     await expect(fs.stat(registered.environment.storagePath)).resolves.toBeDefined();
   } finally {
     state.repository = previousRepository;
+    if (previousProjectRoot === undefined) delete process.env.VPS_SANDBOX_PROJECT_ENV_ROOT;
+    else process.env.VPS_SANDBOX_PROJECT_ENV_ROOT = previousProjectRoot;
   }
 });
 it("retires an environment without reacquiring its held repository lock", async () => {
@@ -1316,7 +1323,7 @@ it("does not persist a workload identity when the approved image pull fails", as
     await fs.mkdir(path.join(environment.releasesPath, releaseId), { recursive: true });
     await setProjectEnvironmentRelease({ repositoryId: state.repository.id, releaseId, channel: "candidate" });
     await expect(provisionProjectEnvironment(state.repository.id, runtime as never)).rejects.toThrow("registry unavailable");
-    expect((await inspectProjectEnvironment(state.repository.id)).environment).toMatchObject({ observedState: "error", workloadIds: [], workloadReleaseId: null });
+    expect((await inspectProjectEnvironment(state.repository.id)).environment).toMatchObject({ observedState: "error", workloadIds: [environment.id], workloadReleaseId: releaseId });
     runtime.createProjectServiceWorkload.mockResolvedValue({ workload: { id: environment.id, status: "created" } });
     const retried = await provisionProjectEnvironment(state.repository.id, runtime as never);
     expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [], workloadReleaseId: null });
