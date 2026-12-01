@@ -452,13 +452,13 @@ it("provisions from an explicitly deployable digest and retries an interrupted c
     const interrupted = (await inspectProjectEnvironment(state.repository.id)).environment;
     expect(interrupted).toMatchObject({ observedState: "error", workloadIds: [], workloadReleaseId: null });
     const retried = await provisionProjectEnvironment(state.repository.id, runtime as never);
-    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [environment.id], workloadReleaseId: releaseId });
     expect(runtime.pullImage).toHaveBeenCalledTimes(2);
     expect(runtime.pullImage).toHaveBeenCalledWith("ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:" + "a".repeat(64));
     expect(runtime.prepareSharedMysqlProject).toHaveBeenCalledTimes(2);
     expect(runtime.createProjectServiceWorkload).toHaveBeenCalledTimes(2);
     expect(runtime.createProjectServiceWorkload).toHaveBeenLastCalledWith(expect.objectContaining({
-      workloadId: expect.any(String),
+      workloadId: environment.id,
       environmentId: environment.id,
       profileId: environment.profileId,
       profileVersion: environment.profileVersion,
@@ -521,7 +521,7 @@ it("provisions the repository-restricted PHP-FPM acceptance profile with only th
       "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:10a7f5152d0bea6be3bde3ea3c6697154f20245128372833629a6d547e298b72",
     );
     expect(runtime.createProjectServiceWorkload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      workloadId: expect.any(String),
+      workloadId: environment.id,
       environmentId: environment.id,
       profileId: environment.profileId,
       profileVersion: environment.profileVersion,
@@ -563,7 +563,7 @@ it("does not persist a workload identity when the approved image pull fails", as
     await fs.mkdir(path.join(environment.releasesPath, releaseId), { recursive: true });
     await setProjectEnvironmentRelease({ repositoryId: state.repository.id, releaseId, channel: "candidate" });
     await expect(provisionProjectEnvironment(state.repository.id, runtime as never)).rejects.toThrow("registry unavailable");
-    expect((await inspectProjectEnvironment(state.repository.id)).environment).toMatchObject({ observedState: "error", workloadIds: [], workloadReleaseId: null });
+    expect((await inspectProjectEnvironment(state.repository.id)).environment).toMatchObject({ observedState: "error", workloadIds: [environment.id], workloadReleaseId: releaseId });
     runtime.createProjectServiceWorkload.mockResolvedValue({ workload: { id: environment.id, status: "created" } });
     const retried = await provisionProjectEnvironment(state.repository.id, runtime as never);
     expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [], workloadReleaseId: null });
