@@ -69,7 +69,7 @@ const previousProjectEnvironmentRoot = process.env.VPS_SANDBOX_PROJECT_ENV_ROOT;
 const previousProjectEnvironmentRootsJson = process.env.VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON;
 delete process.env.VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON;
 process.env.VPS_SANDBOX_PROJECT_ENV_ROOT = path.join(state.dataDir, "project-environments");
-const { backupProjectEnvironment, restoreProjectEnvironmentBackup, deprovisionProjectEnvironment, inspectProjectEnvironment, inspectProjectEnvironmentRuntime, listProjectEnvironments, prepareProjectEnvironmentMountAccess, provisionProjectEnvironment, registerProjectEnvironment, retireProjectEnvironment, setProjectEnvironmentRelease, startProjectEnvironment, stopProjectEnvironment, updateProjectEnvironment } = await import("./project-environments.js");
+const { backupProjectEnvironment, restoreProjectEnvironmentBackup, deprovisionProjectEnvironment, inspectProjectEnvironment, inspectProjectEnvironmentRuntime, listProjectEnvironments, prepareProjectEnvironmentMountAccess, provisionProjectEnvironment, registerProjectEnvironment, replaceProjectEnvironmentWorkloads, retireProjectEnvironment, setProjectEnvironmentRelease, startProjectEnvironment, stopProjectEnvironment, updateProjectEnvironment } = await import("./project-environments.js");
 
 beforeAll(async () => { await fs.mkdir(state.dataDir, { recursive: true }); });
 afterAll(async () => {
@@ -744,6 +744,47 @@ it("creates and restores encrypted backups only for the registered project ident
   } finally { state.repository = previousRepository; }
 });
 
+
+it("replaces only application and project-scoped dependency workloads while preserving shared MySQL and project data", async () => {
+  const repositoryId = state.repository.id;
+  const registered = await registerProjectEnvironment({
+    repositoryId, profileId: "project-dependency-acceptance", profileVersion: 2,
+    enabledDependencies: ["mysql", "redis"],
+    resources: { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 },
+  });
+  const releaseId = "a0000000-0000-4000-8000-000000000001";
+  const releasePath = path.join(registered.environment.releasesPath, releaseId);
+  await fs.mkdir(releasePath, { recursive: true });
+  await setProjectEnvironmentRelease({ repositoryId, releaseId, channel: "active" });
+  await updateProjectEnvironment({
+    repositoryId, desiredState: "running", observedState: "running",
+    workloadIds: [registered.environment.id], workloadReleaseId: releaseId,
+    sharedMysqlDatabaseStatus: "ready", reconciled: true,
+  });
+  const runtime = dependencyRuntimeMocks();
+  runtime.removeProjectServiceWorkload = vi.fn().mockResolvedValue({ removed: true });
+  const result = await replaceProjectEnvironmentWorkloads(repositoryId, runtime as never);
+  expect(runtime.removeProjectServiceWorkload).toHaveBeenCalledWith({
+    workloadId: registered.environment.id, repositoryId, releaseId, sharedMysqlEnabled: true,
+  });
+  expect(runtime.removeProjectDependencyWorkload).toHaveBeenCalledWith({
+    workloadId: expect.any(String), repositoryId, dependency: "redis",
+  });
+  expect(runtime.revokeSharedMysqlProjectDatabase).not.toHaveBeenCalled();
+  expect(runtime.releaseProjectResources).not.toHaveBeenCalled();
+  expect(runtime.cleanupProjectEnvironmentWorkloads).toHaveBeenCalledWith(repositoryId);
+  expect(result).toMatchObject({
+    removedApplicationWorkloadId: registered.environment.id,
+    sharedMysqlDatabasePreserved: true, projectDataPreserved: true, resourceReservationPreserved: true,
+    environment: {
+      id: registered.environment.id, desiredState: "stopped", observedState: "stopped",
+      workloadIds: [], workloadReleaseId: null, sharedMysqlDatabaseStatus: "ready",
+      activeReleaseId: releaseId,
+    },
+  });
+  await expect(fs.stat(releasePath)).resolves.toBeDefined();
+  await expect(fs.stat(registered.environment.storagePath)).resolves.toBeDefined();
+});
 
 it("retires an environment without reacquiring its held repository lock", async () => {
   const previousRepository = state.repository;
