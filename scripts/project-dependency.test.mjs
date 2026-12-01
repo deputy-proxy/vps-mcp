@@ -108,7 +108,7 @@ describe('project dependency runtime contract', () => {
     expect(args).toContain('redis-server');
     expect(args).not.toContain('/run/secrets/redis.conf');
     expect(args).toContain(`type=bind,src=${mounts.secrets}/redis-users.acl,dst=/run/secrets/redis-users.acl,ro,nosuid,nodev`);
-    expect(args).toContain(`type=bind,src=${mounts.secrets}/redis-users.acl,dst=/run/secrets/redis-users.acl,ro,nosuid,nodev`);
+
     expect(args).not.toContain('--publish');
     expect(args).not.toContain('--network=host');
     expect(args).not.toContain('--user');
