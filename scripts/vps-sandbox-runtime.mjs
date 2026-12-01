@@ -3398,7 +3398,7 @@ async function startProjectServiceWorkload(workloadId) {
         'Project-service dependency identity does not match its registered environment');
       const dependencyRecord = await readRecord(dependency.workloadId);
       assert(dependencyRecord.workloadType === 'project-dependency' && dependencyRecord.repositoryId === record.repositoryId
-        && dependencyRecord.environmentId === record.environmentId && dependencyRecord.profileVersion === record.profileVersion && dependencyRecord.dependency === dependencyName
+        && dependencyRecord.environmentId === record.environmentId && (dependencyRecord.profileVersion ?? 2) === record.profileVersion && dependencyRecord.dependency === dependencyName
         && dependencyRecord.status !== 'removed', `Required project ${dependencyName} workload is missing or has a mismatched identity`);
       dependencyResults.push({ dependency: dependencyName, result: await startProjectDependencyWorkload(dependencyRecord.id) });
     }
