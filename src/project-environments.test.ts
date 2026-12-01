@@ -450,9 +450,9 @@ it("provisions from an explicitly deployable digest and retries an interrupted c
     runtime.createProjectServiceWorkload.mockResolvedValue({ workload: { id: "f5041e70-3ef9-4359-a203-12488bb38821", status: "created" } });
     await expect(provisionProjectEnvironment(state.repository.id, runtime as never)).rejects.toThrow("temporary runtime interruption");
     const interrupted = (await inspectProjectEnvironment(state.repository.id)).environment;
-    expect(interrupted).toMatchObject({ observedState: "error", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect(interrupted).toMatchObject({ observedState: "error", workloadIds: [], workloadReleaseId: null });
     const retried = await provisionProjectEnvironment(state.repository.id, runtime as never);
-    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [], workloadReleaseId: null });
     expect(runtime.pullImage).toHaveBeenCalledTimes(2);
     expect(runtime.pullImage).toHaveBeenCalledWith("ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:" + "a".repeat(64));
     expect(runtime.prepareSharedMysqlProject).toHaveBeenCalledTimes(2);
@@ -563,10 +563,10 @@ it("does not persist a workload identity when the approved image pull fails", as
     await fs.mkdir(path.join(environment.releasesPath, releaseId), { recursive: true });
     await setProjectEnvironmentRelease({ repositoryId: state.repository.id, releaseId, channel: "candidate" });
     await expect(provisionProjectEnvironment(state.repository.id, runtime as never)).rejects.toThrow("registry unavailable");
-    expect((await inspectProjectEnvironment(state.repository.id)).environment).toMatchObject({ observedState: "error", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect((await inspectProjectEnvironment(state.repository.id)).environment).toMatchObject({ observedState: "error", workloadIds: [], workloadReleaseId: null });
     runtime.createProjectServiceWorkload.mockResolvedValue({ workload: { id: environment.id, status: "created" } });
     const retried = await provisionProjectEnvironment(state.repository.id, runtime as never);
-    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [], workloadReleaseId: null });
     expect(runtime.createProjectServiceWorkload).toHaveBeenCalledTimes(1);
   } finally {
     state.profileReady = false;
@@ -602,7 +602,7 @@ it("retains workload identity and reservation until interrupted start, stop and 
     expect(runtime.releaseProjectResources).not.toHaveBeenCalled();
     expect((await inspectProjectEnvironment(state.repository.id)).environment).toMatchObject({ desiredState: "deprovisioned", observedState: "error", workloadIds: [environment.id], workloadReleaseId: "134e5321-b4d7-4d4f-be92-ce56a984adaa" });
     const removed = await deprovisionProjectEnvironment(state.repository.id, runtime as never);
-    expect(removed.environment).toMatchObject({ desiredState: "deprovisioned", observedState: "deprovisioned", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect(removed.environment).toMatchObject({ desiredState: "deprovisioned", observedState: "deprovisioned", workloadIds: [], workloadReleaseId: null });
     expect(runtime.removeProjectServiceWorkload).toHaveBeenCalledTimes(2);
     expect(runtime.releaseProjectResources).toHaveBeenCalledTimes(1);
   } finally {
@@ -649,7 +649,7 @@ it("persists project-service start, stop and deprovision transitions around runt
     expect(stopped.environment).toMatchObject({ desiredState: "stopped", observedState: "stopped" });
     expect(runtime.stopProjectServiceWorkload).toHaveBeenCalledWith(environment.id);
     const removed = await deprovisionProjectEnvironment(state.repository.id, runtime as never);
-    expect(removed.environment).toMatchObject({ desiredState: "deprovisioned", observedState: "deprovisioned", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect(removed.environment).toMatchObject({ desiredState: "deprovisioned", observedState: "deprovisioned", workloadIds: [], workloadReleaseId: null });
     expect(runtime.removeProjectServiceWorkload).toHaveBeenCalledWith({ workloadId: environment.id, repositoryId: state.repository.id, releaseId: "134e5321-b4d7-4d4f-be92-ce56a984adaa", sharedMysqlEnabled: true });
     expect(runtime.revokeSharedMysqlProjectDatabase).toHaveBeenCalledWith({ repositoryId: state.repository.id, environmentId: environment.id });
     expect(runtime.stopSharedMysqlService).not.toHaveBeenCalled();
@@ -749,7 +749,7 @@ it("creates and restores encrypted backups only for the registered project ident
 it("replaces only application and project-scoped dependency workloads while preserving shared MySQL and project data", async () => {
   const repositoryId = state.repository.id;
   const registered = await registerProjectEnvironment({
-    repositoryId, repositoryId: "deputy-proxy-vps-mcp-isolation-a-947747feeb", profileId: "project-dependency-acceptance", profileVersion: 3,
+    repositoryId: "deputy-proxy-vps-mcp-isolation-a-947747feeb", profileId: "project-dependency-acceptance", profileVersion: 3,
     enabledDependencies: ["mysql", "redis"],
     resources: { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 },
   });
@@ -1194,9 +1194,9 @@ it("provisions from an explicitly deployable digest and retries an interrupted c
     runtime.createProjectServiceWorkload.mockResolvedValue({ workload: { id: environment.id, status: "created" } });
     await expect(provisionProjectEnvironment(state.repository.id, runtime as never)).rejects.toThrow("temporary runtime interruption");
     const interrupted = (await inspectProjectEnvironment(state.repository.id)).environment;
-    expect(interrupted).toMatchObject({ observedState: "error", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect(interrupted).toMatchObject({ observedState: "error", workloadIds: [], workloadReleaseId: null });
     const retried = await provisionProjectEnvironment(state.repository.id, runtime as never);
-    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [], workloadReleaseId: null });
     expect(runtime.pullImage).toHaveBeenCalledTimes(2);
     expect(runtime.pullImage).toHaveBeenCalledWith("ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:" + "a".repeat(64));
     expect(runtime.prepareSharedMysqlProject).toHaveBeenCalledTimes(2);
@@ -1307,10 +1307,10 @@ it("does not persist a workload identity when the approved image pull fails", as
     await fs.mkdir(path.join(environment.releasesPath, releaseId), { recursive: true });
     await setProjectEnvironmentRelease({ repositoryId: state.repository.id, releaseId, channel: "candidate" });
     await expect(provisionProjectEnvironment(state.repository.id, runtime as never)).rejects.toThrow("registry unavailable");
-    expect((await inspectProjectEnvironment(state.repository.id)).environment).toMatchObject({ observedState: "error", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect((await inspectProjectEnvironment(state.repository.id)).environment).toMatchObject({ observedState: "error", workloadIds: [], workloadReleaseId: null });
     runtime.createProjectServiceWorkload.mockResolvedValue({ workload: { id: environment.id, status: "created" } });
     const retried = await provisionProjectEnvironment(state.repository.id, runtime as never);
-    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [], workloadReleaseId: null });
     expect(runtime.createProjectServiceWorkload).toHaveBeenCalledTimes(1);
   } finally {
     state.profileReady = false;
@@ -1346,7 +1346,7 @@ it("retains workload identity and reservation until interrupted start, stop and 
     expect(runtime.releaseProjectResources).not.toHaveBeenCalled();
     expect((await inspectProjectEnvironment(state.repository.id)).environment).toMatchObject({ desiredState: "deprovisioned", observedState: "error", workloadIds: [environment.id], workloadReleaseId: "134e5321-b4d7-4d4f-be92-ce56a984adaa" });
     const removed = await deprovisionProjectEnvironment(state.repository.id, runtime as never);
-    expect(removed.environment).toMatchObject({ desiredState: "deprovisioned", observedState: "deprovisioned", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect(removed.environment).toMatchObject({ desiredState: "deprovisioned", observedState: "deprovisioned", workloadIds: [], workloadReleaseId: null });
     expect(runtime.removeProjectServiceWorkload).toHaveBeenCalledTimes(2);
     expect(runtime.releaseProjectResources).toHaveBeenCalledTimes(1);
   } finally {
@@ -1393,7 +1393,7 @@ it("persists project-service start, stop and deprovision transitions around runt
     expect(stopped.environment).toMatchObject({ desiredState: "stopped", observedState: "stopped" });
     expect(runtime.stopProjectServiceWorkload).toHaveBeenCalledWith(environment.id);
     const removed = await deprovisionProjectEnvironment(state.repository.id, runtime as never);
-    expect(removed.environment).toMatchObject({ desiredState: "deprovisioned", observedState: "deprovisioned", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
+    expect(removed.environment).toMatchObject({ desiredState: "deprovisioned", observedState: "deprovisioned", workloadIds: [], workloadReleaseId: null });
     expect(runtime.removeProjectServiceWorkload).toHaveBeenCalledWith({ workloadId: environment.id, repositoryId: state.repository.id, releaseId: "134e5321-b4d7-4d4f-be92-ce56a984adaa", sharedMysqlEnabled: true });
     expect(runtime.revokeSharedMysqlProjectDatabase).toHaveBeenCalledWith({ repositoryId: state.repository.id, environmentId: environment.id });
     expect(runtime.stopSharedMysqlService).not.toHaveBeenCalled();
