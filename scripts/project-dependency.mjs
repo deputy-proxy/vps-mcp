@@ -11,7 +11,7 @@ export const APPROVED_PROJECT_SERVICE_IMAGES = Object.freeze([
 ]);
 export const PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE = Object.freeze({
   profileId: "project-dependency-acceptance",
-  profileVersion: 2,
+  profileVersion: 3,
   repositoryIds: Object.freeze([
     "deputy-proxy-vps-mcp-isolation-a-947747feeb",
     "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
