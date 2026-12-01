@@ -143,11 +143,21 @@ it("restricts the PHP-FPM acceptance profile to the dedicated disposable reposit
 });
 
 it("is idempotent for an identical environment and rejects conflicting profile or resources", async () => {
-  const first = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
-  const second = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
-  expect(second.created).toBe(false);
-  expect(second.environment.id).toBe(first.environment.id);
-  await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", resources: { cpuMilli: 1500 } })).rejects.toThrow("different profile or resource reservation");
+  const previousRepository = state.repository;
+  state.repository = {
+    id: "acme-idempotent-registration-abcdef123456",
+    fullName: "acme/idempotent-registration",
+    status: "cloned",
+    persistentEnvironmentPaths: [],
+  };
+  try {
+    const first = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
+    const second = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
+    expect(second.created).toBe(false);
+    expect(second.environment.id).toBe(first.environment.id);
+    await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", resources: { cpuMilli: 1500 } }))
+      .rejects.toThrow("different profile or resource reservation");
+  } finally { state.repository = previousRepository; }
 });
 
 it("allows an explicit versioned profile upgrade only while the environment is idle", async () => {
