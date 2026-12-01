@@ -233,7 +233,13 @@ export async function registerProjectEnvironment(input: {
   profileVersion?: number;
   enabledDependencies?: Array<"mysql" | "redis">;
   resources?: Partial<ProjectEnvironment["resources"]>;
-}) {
+}): Promise<{
+  created: boolean;
+  environment: ProjectEnvironment;
+  profileUpdated?: boolean;
+  resourcesUpdated?: boolean;
+  reactivated?: boolean;
+}> {
   assertRepositoryId(input.repositoryId);
   const profileVersion = input.profileVersion ?? getLatestServiceProfileVersion(input.profileId);
   assertProfile(input.profileId, profileVersion);
@@ -262,7 +268,10 @@ export async function registerProjectEnvironment(input: {
     const registry = await readRegistry();
     const existing = registry.environments.find((item) => item.repositoryId === repository.id);
     if (existing) {
-      if (existing.desiredState === "deprovisioned") throw new Error("Deprovisioned environment records cannot be silently reused; explicitly retire the record first");
+      const reactivatingDeprovisioned = existing.desiredState === "deprovisioned";
+      if (reactivatingDeprovisioned && (existing.observedState !== "deprovisioned" || existing.workloadIds.length > 0 || existing.workloadReleaseId !== null)) {
+        throw new Error("A deprovisioned environment can be reactivated only after every workload is removed and deprovisioning is complete");
+      }
       const profileChanged = existing.profileId !== input.profileId || existing.profileVersion !== profileVersion;
       const selectedForExisting = input.enabledDependencies === undefined
         ? normalizeEnabledDependencies(profile, existing.enabledDependencies.filter((name) => profile.dependencies.some((dependency) => dependency.name === name)), existing.legacyDependencySelection === true)
@@ -289,18 +298,30 @@ export async function registerProjectEnvironment(input: {
           && ["cpuMilli", "memoryMiB", "pids", "diskMiB"].every((key) => Number.isInteger(input.resources?.[key as keyof typeof input.resources]));
         const explicitIdleProfileUpgrade = input.profileVersion !== undefined
           && completeExplicitResources && existing.workloadIds.length === 0
-          && ["provisioned", "stopped"].includes(existing.desiredState)
-          && existing.observedState !== "deprovisioning" && existing.observedState !== "deprovisioned";
+          && (reactivatingDeprovisioned
+            ? existing.observedState === "deprovisioned" && existing.workloadReleaseId === null
+            : ["provisioned", "stopped"].includes(existing.desiredState)
+              && existing.observedState !== "deprovisioning" && existing.observedState !== "deprovisioned");
         if (!explicitIdleProfileUpgrade) throw new Error("Project environment already exists with a different profile or resource reservation");
         existing.profileId = input.profileId;
         existing.profileVersion = profileVersion;
         existing.enabledDependencies = selectedForExisting;
         existing.resources = existingResources;
+        if (reactivatingDeprovisioned) {
+          // Deprovisioning revokes the project's MySQL user but intentionally
+          // retains its database, quota and storage. Reactivation preserves the
+          // environment/release identity; provision recreates the DB identity.
+          existing.desiredState = "provisioned";
+          existing.observedState = "provisioned";
+          existing.workloadIds = [];
+          existing.workloadReleaseId = null;
+          if (existing.enabledDependencies.includes("mysql")) existing.sharedMysqlDatabaseStatus = "revoked";
+        }
         existing.lastError = null;
         existing.updatedAt = new Date().toISOString();
         validateEnvironment(existing);
         await writeRegistry(registry);
-        return { created: false, environment: existing, profileUpdated: true, resourcesUpdated: true };
+        return { created: false, environment: existing, profileUpdated: true, resourcesUpdated: true, ...(reactivatingDeprovisioned ? { reactivated: true } : {}) };
       }
       if (JSON.stringify(existing.resources) !== JSON.stringify(existingResources)) {
         const explicitIdleResize = input.resources !== undefined
