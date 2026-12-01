@@ -510,6 +510,7 @@ function ensureSharedMysqlDirectories(){
  return {ok:true,serviceId:'shared-mysql-v1',quota,paths:{data:sharedMysqlDataRoot,socket:sharedMysqlSocketRoot,secrets:sharedMysqlSecretsRoot},createdWithoutReturningValues:true};
 }
 function prepareSharedMysqlProjectSecrets(repositoryId,environmentId,redisEnabled){
+ if(redisEnabled!==false)throw Error('Redis credentials are not provisioned by the development/staging baseline');
  if(process.getuid()!==0)throw Error('Shared project database secrets must be prepared by root');
  if(!repoRe.test(repositoryId)||!uuidRe.test(environmentId)||typeof redisEnabled!=='boolean')throw Error('Invalid shared project database identity');
  const configured=projectEnvironmentRootForRepository(repositoryId);
@@ -548,7 +549,7 @@ function prepareSharedMysqlProjectSecrets(repositoryId,environmentId,redisEnable
  run('/usr/bin/setfacl',['-m','u:vps-sandbox:rwX','-m','d:u:vps-sandbox:rwX',backups]);
  const runtimeEnv=['APP_ENV=local','APP_DEBUG=true',`APP_KEY=base64:${appKey}`,'LOG_CHANNEL=stderr',
   'DB_CONNECTION=mysql','DB_HOST=localhost','DB_SOCKET=/run/mysql/mysqld.sock','DB_DATABASE='+database,'DB_USERNAME='+username,'DB_PASSWORD='+appPassword,
-  `CACHE_STORE=${redisEnabled?'redis':'file'}`,'SESSION_DRIVER=file','QUEUE_CONNECTION=sync',
+  `CACHE_STORE=${redisEnabled?'redis':'file'}`,'SESSION_DRIVER=file','QUEUE_CONNECTION=database',
   ...(redisEnabled?['REDIS_CLIENT=phpredis','REDIS_HOST=127.0.0.1','REDIS_PASSWORD='+redisPassword,'REDIS_PORT=6379','REDIS_USERNAME=app']:[]),
  ].join('\n')+'\n';
  const runtimeEnvPath=path.join(application,'runtime.env');
@@ -666,6 +667,7 @@ function writeProtectedSecret(file,content,sandboxGid){
  return true;
 }
 export function prepareProjectDependencySecrets(repositoryId,environmentId,mysqlEnabled,redisEnabled){
+ if(redisEnabled!==false)throw Error('Redis credentials are not provisioned by the development/staging baseline');
  if(process.getuid()!==0)throw Error('Project dependency secrets must be prepared by root');
  if(!repoRe.test(repositoryId)||!uuidRe.test(environmentId)||typeof mysqlEnabled!=='boolean'||typeof redisEnabled!=='boolean')throw Error('Invalid project dependency secret identity');
  if(mysqlEnabled)throw Error('Per-project MySQL secret preparation is deprecated; use shared MySQL project preparation');
@@ -714,7 +716,7 @@ export function prepareProjectDependencySecrets(repositoryId,environmentId,mysql
  const runtimeEnv=[
   'APP_ENV=local','APP_DEBUG=true',`APP_KEY=base64:${appKey}`,'LOG_CHANNEL=stderr',
   ...(mysqlEnabled?['DB_CONNECTION=mysql','DB_HOST=127.0.0.1','DB_PORT=3306','DB_DATABASE=app','DB_USERNAME=app',`DB_PASSWORD=${appPassword}`]:[]),
-  `CACHE_STORE=${redisEnabled?'redis':'file'}`,'SESSION_DRIVER=file','QUEUE_CONNECTION=sync',
+  `CACHE_STORE=${redisEnabled?'redis':'file'}`,'SESSION_DRIVER=file','QUEUE_CONNECTION=database',
   ...(redisEnabled?['REDIS_CLIENT=phpredis','REDIS_HOST=127.0.0.1','REDIS_PASSWORD='+redisPassword,'REDIS_PORT=6379','REDIS_USERNAME=app']:[]),
  ].join('\n')+'\n';
  if(writeIfAbsent(path.join(application,'runtime.env'),runtimeEnv)!==runtimeEnv)throw Error('Existing project runtime configuration does not match its protected dependency credentials and profile selection');

@@ -364,25 +364,7 @@ describe('rootless workload runtime request validation', () => {
     { operation: 'image.inspect', image: `docker.io/library/node@sha256:${'a'.repeat(64)}` },
     { operation: 'container.list' },
     { operation: 'dashboard.inventory' },
-    { operation: 'project-dependency.prepare-secrets', repositoryId: 'deputy-proxy-vps-mcp', environmentId: '134e5321-b4d7-4d4f-be92-ce56a984adaa', mysqlEnabled: false, redisEnabled: true },
-    {
-      operation: 'project-dependency.create',
-      workloadId: projectDependencyWorkloadId('134e5321-b4d7-4d4f-be92-ce56a984adaa', 'redis'),
-      environmentId: '134e5321-b4d7-4d4f-be92-ce56a984adaa', repositoryId: 'deputy-proxy-vps-mcp', dependency: 'redis',
-      image: 'dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae',
-      resources: { cpuMilli: 200, memoryMiB: 256, pids: 64, diskMiB: 1024 },
-      reservationResources: { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 },
-      restartPolicy: 'no', podName: projectPodName('deputy-proxy-vps-mcp'),
-    },
-    {
-      operation: 'project-dependency.create', profileVersion: 3,
-      workloadId: projectDependencyWorkloadId('134e5321-b4d7-4d4f-be92-ce56a984adaa', 'redis', 3),
-      environmentId: '134e5321-b4d7-4d4f-be92-ce56a984adaa', repositoryId: 'deputy-proxy-vps-mcp', dependency: 'redis',
-      image: 'dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae',
-      resources: { cpuMilli: 200, memoryMiB: 256, pids: 64, diskMiB: 1024 },
-      reservationResources: { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 },
-      restartPolicy: 'no', podName: projectPodName('deputy-proxy-vps-mcp'),
-    },
+    { operation: 'project-dependency.prepare-secrets', repositoryId: 'deputy-proxy-vps-mcp', environmentId: '134e5321-b4d7-4d4f-be92-ce56a984adaa', mysqlEnabled: false, redisEnabled: false },
     { operation: 'project-dependency.inspect', workloadId: projectDependencyWorkloadId('134e5321-b4d7-4d4f-be92-ce56a984adaa', 'mysql') },
     { operation: 'project-dependency.start', workloadId: projectDependencyWorkloadId('134e5321-b4d7-4d4f-be92-ce56a984adaa', 'mysql') },
     { operation: 'project-dependency.stop', workloadId: projectDependencyWorkloadId('134e5321-b4d7-4d4f-be92-ce56a984adaa', 'mysql') },
@@ -397,7 +379,7 @@ describe('rootless workload runtime request validation', () => {
     {
       operation: 'project-backup.restore', repositoryId: 'deputy-proxy-vps-mcp',
       environmentId: '134e5321-b4d7-4d4f-be92-ce56a984adaa', profileId: 'laravel-php', profileVersion: 4,
-      applicationWorkloadId: '334e5321-b4d7-4d4f-be92-ce56a984adaa', enabledDependencies: ['mysql', 'redis'],
+      applicationWorkloadId: '334e5321-b4d7-4d4f-be92-ce56a984adaa', enabledDependencies: ['mysql'],
       backupId: '234e5321-b4d7-4d4f-be92-ce56a984adaa', confirm: true,
     },
     { operation: 'container.inspect', workloadId: '134e5321-b4d7-4d4f-be92-ce56a984adaa' },
@@ -420,9 +402,9 @@ describe('rootless workload runtime request validation', () => {
     const image = 'ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:' + 'a'.repeat(64);
     const previous = process.env.VPS_SANDBOX_ALLOWED_IMAGES;
     process.env.VPS_SANDBOX_ALLOWED_IMAGES = image;
-    const create = { operation: 'project-service.create', workloadId: id, environmentId: id, profileId: 'laravel-php', profileVersion: 5, dependencies: [{ name: 'mysql', serviceId: 'shared-mysql-v1', image: 'dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1', resources: { cpuMilli: 0, memoryMiB: 0, pids: 0, diskMiB: 0 }, scope: 'shared', credentialMode: 'project-database-user', isolation: 'shared-service-unix-socket', databaseQuotaMiB: 1536, maxConnections: 12 }], repositoryId: 'deputy-proxy-vps-mcp', releaseId: id, image, resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, reservationResources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, restartPolicy: 'no', command: ['--nodaemonize'] };
+    const create = { operation: 'project-service.create', workloadId: id, environmentId: id, profileId: 'laravel-php', profileVersion: 6, dependencies: [{ name: 'mysql', serviceId: 'shared-mysql-v1', image: 'dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1', resources: { cpuMilli: 0, memoryMiB: 0, pids: 0, diskMiB: 0 }, scope: 'shared', credentialMode: 'project-database-user', isolation: 'shared-service-unix-socket', databaseQuotaMiB: 1536, maxConnections: 12 }], repositoryId: 'deputy-proxy-vps-mcp', releaseId: id, image, resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, reservationResources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, restartPolicy: 'no', command: ['--nodaemonize'] };
     expect(parseRuntimeRequest(JSON.stringify(create))).toEqual(create);
-    expect(() => parseRuntimeRequest(JSON.stringify({ ...create, profileVersion: 4 }))).toThrow('laravel-php@5');
+    expect(() => parseRuntimeRequest(JSON.stringify({ ...create, profileVersion: 5 }))).toThrow('laravel-php@6');
     expect(() => parseRuntimeRequest(JSON.stringify({ ...create, dependencies: [{ name: 'mysql', workloadId: id }] }))).toThrow('shared MySQL');
     expect(() => parseRuntimeRequest(JSON.stringify({ operation: 'project-dependency.create', workloadId: id, environmentId: id, repositoryId: 'deputy-proxy-vps-mcp', dependency: 'mysql', image, resources: { cpuMilli: 500, memoryMiB: 768, pids: 128, diskMiB: 10240 }, reservationResources: { cpuMilli: 1000, memoryMiB: 1792, pids: 256, diskMiB: 20480 }, restartPolicy: 'no', podName: 'vps-project-' + 'a'.repeat(20) }))).toThrow('Per-project MySQL');
     expect(() => parseRuntimeRequest(JSON.stringify({ ...create, reservationResources: { cpuMilli: 1200, memoryMiB: 2048, pids: 320 } }))).toThrow('Aggregate project reservation must define all four resource dimensions');
@@ -631,10 +613,10 @@ describe('rootless workload runtime request validation', () => {
       reservationResources: { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 },
       restartPolicy: 'no', podName: projectPodName('deputy-proxy-vps-mcp'),
     };
-    expect(() => parseRuntimeRequest(JSON.stringify({ ...base, image: 'mysql:8' }))).toThrow('sha256 digest');
-    expect(() => parseRuntimeRequest(JSON.stringify({ ...base, workloadId: '234e5321-b4d7-4d4f-be92-ce56a984adaa' }))).toThrow('does not match');
-    expect(() => parseRuntimeRequest(JSON.stringify({ ...base, resources: { ...base.resources, cpuMilli: 500 } }))).toThrow('exceeds aggregate');
-    expect(() => parseRuntimeRequest(JSON.stringify({ operation: 'project-dependency.prepare-secrets', repositoryId: 'deputy-proxy-vps-mcp', environmentId, mysqlEnabled: 'true', redisEnabled: true }))).toThrow('booleans');
+    expect(() => parseRuntimeRequest(JSON.stringify({ ...base, image: 'mysql:8' }))).toThrow('Redis project dependency workloads are no longer provisioned');
+    expect(() => parseRuntimeRequest(JSON.stringify({ ...base, workloadId: '234e5321-b4d7-4d4f-be92-ce56a984adaa' }))).toThrow('Redis project dependency workloads are no longer provisioned');
+    expect(() => parseRuntimeRequest(JSON.stringify({ ...base, resources: { ...base.resources, cpuMilli: 500 } }))).toThrow('Redis project dependency workloads are no longer provisioned');
+    expect(() => parseRuntimeRequest(JSON.stringify({ operation: 'project-dependency.prepare-secrets', repositoryId: 'deputy-proxy-vps-mcp', environmentId, mysqlEnabled: 'true', redisEnabled: true }))).toThrow('Redis is not part of the development/staging baseline');
   });
 
   it('rejects unknown operations and extra request properties', () => {
@@ -966,6 +948,11 @@ describe('project dependency boot recovery policy', () => {
   it('does not restart a legacy per-project MySQL dependency during boot recovery', () => {
     expect(projectDependencyBootRecoveryAction({ ...dependency, dependency: 'mysql' }, 'exited', 'running')).toBe('operator-review');
     expect(projectDependencyBootRecoveryAction({ ...dependency, dependency: 'mysql' }, 'running', 'stopped')).toBe('stop');
+  });
+  it('stops legacy Redis workloads and never restarts them during boot recovery', () => {
+    expect(projectDependencyBootRecoveryAction({ ...dependency, dependency: 'redis' }, 'running', 'running')).toBe('stop');
+    expect(projectDependencyBootRecoveryAction({ ...dependency, dependency: 'redis' }, 'exited', 'running')).toBe('skip');
+    expect(projectDependencyBootRecoveryAction({ ...dependency, dependency: 'redis' }, 'missing', 'running')).toBe('operator-review');
   });
 });
 

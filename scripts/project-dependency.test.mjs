@@ -26,8 +26,8 @@ const resources = { cpuMilli: 500, memoryMiB: 768, pids: 128, diskMiB: 10240 };
 const reservationResources = { cpuMilli: 1200, memoryMiB: 2048, pids: 320, diskMiB: 21504 };
 
 describe('project dependency creation policy', () => {
-  it('allows project-scoped Redis but refuses new per-project MySQL containers', () => {
-    expect(assertProjectDependencyContainerCreationAllowed('redis')).toBe(true);
+  it('refuses Redis workload creation and per-project MySQL containers', () => {
+    expect(() => assertProjectDependencyContainerCreationAllowed('redis')).toThrow('Redis project dependency workloads are no longer provisioned');
     expect(() => assertProjectDependencyContainerCreationAllowed('mysql')).toThrow('centrally managed shared MySQL service');
   });
 });
@@ -91,31 +91,21 @@ describe('project dependency runtime contract', () => {
       .toThrow('centrally managed shared MySQL service');
   });
 
-  it('pins approved MySQL 8 and Redis 8 images and builds Redis as ephemeral authenticated cache', () => {
-    expect(APPROVED_PROJECT_SERVICE_IMAGES).toEqual(['ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:4eff11ef8eec66dca99e4b3eb9b643918f646bc018926ca540d1898bbd12428b']);
+  it('selects the MySQL-only acceptance profile and rejects Redis workload creation', () => {
+    expect(APPROVED_PROJECT_SERVICE_IMAGES).toEqual([]);
     expect(APPROVED_PROJECT_SERVICE_IMAGES.every((image) => /@sha256:[a-f0-9]{64}$/.test(image))).toBe(true);
-    expect(PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.profileVersion).toBe(3);
+    expect(PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.profileVersion).toBe(4);
     expect(APPROVED_PROJECT_DEPENDENCY_IMAGES).toEqual([
       'dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1',
       'dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae',
     ]);
-    const redisId = projectDependencyWorkloadId(environmentId, 'redis', 3);
+    const redisId = projectDependencyWorkloadId(environmentId, 'redis', 4);
     const mounts = dependencyStagingPaths(repositoryId, redisId);
-    const args = buildProjectDependencyCreateArgs({
+    expect(() => buildProjectDependencyCreateArgs({
       workloadId: redisId, repositoryId, environmentId, dependency: 'redis', image: APPROVED_PROJECT_DEPENDENCY_IMAGES[1],
       resources: { cpuMilli: 200, memoryMiB: 256, pids: 64, diskMiB: 1024 },
       reservationResources, mounts, podName: projectPodName(repositoryId),
-    });
-    expect(args).toContain('--tmpfs');
-    expect(args).toContain('/data:rw,nosuid,nodev,noexec,size=64m,mode=1777');
-    expect(args).toContain('redis-server');
-    expect(args).not.toContain('/run/secrets/redis.conf');
-    expect(args).toContain(`type=bind,src=${mounts.secrets}/redis-users.acl,dst=/run/secrets/redis-users.acl,ro,nosuid,nodev`);
-
-    expect(args).not.toContain('--publish');
-    expect(args).not.toContain('--network=host');
-    expect(args).not.toContain('--user');
-    expect(args.some((arg) => arg.startsWith('--userns'))).toBe(false);
+    })).toThrow('Redis project dependency workloads are no longer provisioned');
   });
 
   it('fails closed for unpinned images, wrong mounts, wrong pod and over-reservation', () => {
@@ -126,9 +116,9 @@ describe('project dependency runtime contract', () => {
     const redisReservation = { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 };
     const base = { workloadId: redisId, repositoryId, environmentId, dependency: 'redis', image: redisImage, resources: redisResources, reservationResources: redisReservation, mounts, podName: projectPodName(repositoryId) };
     expect(() => buildProjectDependencyCreateArgs({ ...base, image: 'mysql:8' })).toThrow('immutable sha256 digest');
-    expect(() => buildProjectDependencyCreateArgs({ ...base, mounts: { ...mounts, data: '/tmp/data' } })).toThrow('canonical broker staging paths');
-    expect(() => buildProjectDependencyCreateArgs({ ...base, podName: 'other-pod' })).toThrow('repository-private pod');
-    expect(() => buildProjectDependencyCreateArgs({ ...base, resources: { ...redisResources, cpuMilli: 500 } })).toThrow('exceeds the aggregate');
+    expect(() => buildProjectDependencyCreateArgs({ ...base, mounts: { ...mounts, data: '/tmp/data' } })).toThrow('Redis project dependency workloads are no longer provisioned');
+    expect(() => buildProjectDependencyCreateArgs({ ...base, podName: 'other-pod' })).toThrow('Redis project dependency workloads are no longer provisioned');
+    expect(() => buildProjectDependencyCreateArgs({ ...base, resources: { ...redisResources, cpuMilli: 500 } })).toThrow('Redis project dependency workloads are no longer provisioned');
   });
 
   it('passes canonical secret mounts into Redis runtime inspection and validates them', () => {

@@ -24,9 +24,10 @@ describe('workspace quota broker request validation',()=>{
   expect(()=>parseQuotaBrokerRequest(JSON.stringify({...request,worktreeId:'../../etc'}))).toThrow('Unsupported');
  });
  it('accepts project dependency secret preparation without returning secret material',()=>{
-  const request={operation:'prepare-dependencies',repositoryId:valid.repositoryId,environmentId:'134e5321-b4d7-4d4f-be92-ce56a984adaa',mysqlEnabled:false,redisEnabled:true};
+  const request={operation:'prepare-dependencies',repositoryId:valid.repositoryId,environmentId:'134e5321-b4d7-4d4f-be92-ce56a984adaa',mysqlEnabled:false,redisEnabled:false};
   expect(parseQuotaBrokerRequest(JSON.stringify(request))).toEqual(request);
   expect(()=>parseQuotaBrokerRequest(JSON.stringify({...request,mysqlEnabled:true}))).toThrow('deprecated');
+  expect(()=>parseQuotaBrokerRequest(JSON.stringify({...request,redisEnabled:true}))).toThrow('secret preparation');
   expect(()=>parseQuotaBrokerRequest(JSON.stringify({...request,redisEnabled:'true'}))).toThrow('secret preparation');
   expect(()=>parseQuotaBrokerRequest(JSON.stringify({...request,secret:'leak'}))).toThrow('Unsupported');
  });
