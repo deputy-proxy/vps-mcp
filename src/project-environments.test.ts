@@ -452,7 +452,7 @@ it("provisions from an explicitly deployable digest and retries an interrupted c
     const interrupted = (await inspectProjectEnvironment(state.repository.id)).environment;
     expect(interrupted).toMatchObject({ observedState: "error", workloadIds: [], workloadReleaseId: null });
     const retried = await provisionProjectEnvironment(state.repository.id, runtime as never);
-    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [], workloadReleaseId: null });
+    expect(retried.environment).toMatchObject({ observedState: "provisioned", workloadIds: [expect.any(String)], workloadReleaseId: releaseId });
     expect(runtime.pullImage).toHaveBeenCalledTimes(2);
     expect(runtime.pullImage).toHaveBeenCalledWith("ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:" + "a".repeat(64));
     expect(runtime.prepareSharedMysqlProject).toHaveBeenCalledTimes(2);
@@ -521,7 +521,7 @@ it("provisions the repository-restricted PHP-FPM acceptance profile with only th
       "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:10a7f5152d0bea6be3bde3ea3c6697154f20245128372833629a6d547e298b72",
     );
     expect(runtime.createProjectServiceWorkload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      workloadId: environment.id,
+      workloadId: expect.any(String),
       environmentId: environment.id,
       profileId: environment.profileId,
       profileVersion: environment.profileVersion,
@@ -732,7 +732,7 @@ it("creates and restores encrypted backups only for the registered project ident
     const backup = await backupProjectEnvironment(state.repository.id, runtime as never, true);
     expect(backup).toMatchObject({ encrypted: true });
     expect(runtime.createProjectEnvironmentBackup).toHaveBeenCalledWith(expect.objectContaining({
-      repositoryId: state.repository.id, environmentId: environment.id, applicationWorkloadId: environment.id,
+      repositoryId: state.repository.id, environmentId: environment.id, applicationWorkloadId: expect.any(String),
       enabledDependencies: ["mysql", "redis"], backupId: expect.stringMatching(/^[0-9a-f-]{36}$/),
     }));
     await expect(restoreProjectEnvironmentBackup(state.repository.id, "234e5321-b4d7-4d4f-be92-ce56a984adaa", runtime as never, false)).rejects.toThrow("confirm=true");
@@ -1213,7 +1213,7 @@ it("provisions from an explicitly deployable digest and retries an interrupted c
     expect(runtime.prepareSharedMysqlProject).toHaveBeenCalledTimes(2);
     expect(runtime.createProjectServiceWorkload).toHaveBeenCalledTimes(2);
     expect(runtime.createProjectServiceWorkload).toHaveBeenLastCalledWith(expect.objectContaining({
-      workloadId: environment.id,
+      workloadId: expect.any(String),
       environmentId: environment.id,
       profileId: environment.profileId,
       profileVersion: environment.profileVersion,
@@ -1269,7 +1269,7 @@ it("provisions the repository-restricted PHP-FPM acceptance profile with only th
       profileId: "project-service-acceptance",
       profileVersion: 1,
       observedState: "provisioned",
-      workloadIds: [environment.id],
+      workloadIds: [expect.any(String)],
       workloadReleaseId: releaseId,
     });
     expect(runtime.pullImage).toHaveBeenCalledExactlyOnceWith(
