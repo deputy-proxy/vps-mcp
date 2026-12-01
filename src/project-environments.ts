@@ -629,6 +629,58 @@ export async function stopProjectEnvironment(repositoryId: string, runtime: Sand
   });
 }
 
+export async function replaceProjectEnvironmentWorkloads(repositoryId: string, runtime: SandboxRuntimeAdapter) {
+  assertRepositoryId(repositoryId);
+  return withRepositoryLock(repositoryId, async () => {
+    const { environment } = await inspectProjectEnvironment(repositoryId);
+    if (environment.desiredState === "deprovisioned" || environment.observedState === "deprovisioning") {
+      throw new Error("Cannot replace workloads for a deprovisioned or deprovisioning project environment");
+    }
+    if (!environment.workloadIds.length) {
+      return { environment, removedApplicationWorkloadId: null, removedDependencies: [], sharedMysqlDatabasePreserved: environment.sharedMysqlDatabaseStatus === "ready" };
+    }
+    const workloadId = environment.workloadIds[0]!;
+    if (!environment.workloadReleaseId) throw new Error("Cannot replace workloads without their persisted release identity");
+    const profile = getServiceProfile(environment.profileId, environment.profileVersion);
+    const sharedMysqlEnabled = environment.enabledDependencies.includes("mysql")
+      && profile.dependencies.some((dependency) => dependency.name === "mysql" && dependency.scope === "shared");
+    await updateEnvironmentRecord({ repositoryId, desiredState: "stopped", observedState: "deprovisioning", lastError: null });
+    try {
+      await runtime.removeProjectServiceWorkload({
+        workloadId, repositoryId, releaseId: environment.workloadReleaseId, sharedMysqlEnabled,
+      });
+      const removedDependencies: Array<{ dependency: "mysql" | "redis"; result: unknown }> = [];
+      for (const dependency of ["redis", "mysql"] as const) {
+        if (!environment.enabledDependencies.includes(dependency)) continue;
+        const definition = profile.dependencies.find((item) => item.name === dependency);
+        if (!definition?.imageDigest || definition.scope === "shared") continue;
+        removedDependencies.push({
+          dependency,
+          result: await runtime.removeProjectDependencyWorkload({
+            workloadId: dependencyWorkloadId(environment.id, dependency), repositoryId, dependency,
+          }),
+        });
+      }
+      await runtime.cleanupProjectEnvironmentWorkloads(repositoryId);
+      await updateEnvironmentRecord({
+        repositoryId, desiredState: "stopped", observedState: "stopped",
+        workloadIds: [], workloadReleaseId: null, lastError: null, reconciled: true,
+      });
+      return {
+        environment: (await inspectProjectEnvironment(repositoryId)).environment,
+        removedApplicationWorkloadId: workloadId,
+        removedDependencies,
+        sharedMysqlDatabasePreserved: sharedMysqlEnabled && environment.sharedMysqlDatabaseStatus === "ready",
+        projectDataPreserved: true,
+        resourceReservationPreserved: true,
+      };
+    } catch (error) {
+      await updateEnvironmentRecord({ repositoryId, observedState: "error", lastError: formatSandboxRuntimeError(error).error.message.slice(0, 500) });
+      throw error;
+    }
+  });
+}
+
 export async function deprovisionProjectEnvironment(repositoryId: string, runtime: SandboxRuntimeAdapter) {
   assertRepositoryId(repositoryId);
   return withRepositoryLock(repositoryId, async () => {
