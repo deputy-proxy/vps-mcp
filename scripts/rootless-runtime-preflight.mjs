@@ -69,7 +69,7 @@ function probeUserNamespace() {
   // unshare may be restricted by Ubuntu's AppArmor unprivileged_userns
   // transition even when Podman's dedicated AppArmor profile permits it.
   const output = command('podman', [
-    '--cgroup-manager=cgroupfs',
+    '--cgroup-manager=systemd',
     'unshare',
     'sh',
     '-c',

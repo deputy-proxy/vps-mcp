@@ -1461,11 +1461,11 @@ export function buildPodmanInvocation(args) {
     'Podman arguments must be a string array');
   // The runtime service is outside the vps-sandbox user manager's delegated
   // cgroup tree. Run Podman in a transient user scope so systemd places the
-  // client inside the delegated tree; cgroupfs avoids Podman's conflicting
-  // transient per-pod systemd slice units while retaining cgroup v2 limits.
+  // client inside the delegated tree. The systemd cgroup manager creates
+  // workload scopes beneath vps.slice without cgroupfs writes to subordinate-UID dirs.
   return {
     command: SYSTEMD_RUN,
-    args: ['--user', '--scope', '--quiet', '--', PODMAN, '--cgroup-manager=cgroupfs', ...args],
+    args: ['--user', '--scope', '--quiet', '--', PODMAN, '--cgroup-manager=systemd', ...args],
   };
 }
 async function runPodman(args, timeout = DEFAULT_TIMEOUT_MS, maxBuffer = MAX_RESPONSE_BYTES) {

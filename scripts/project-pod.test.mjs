@@ -70,9 +70,9 @@ describe('project-private Podman pod contract', () => {
     expect(() => projectPodName('../escape')).toThrow('Invalid project pod repository identity');
   });
 
-  it('derives an absolute cgroupfs parent beneath the delegated user slice', () => {
-    expect(projectWorkloadCgroupParent(995)).toBe('/user.slice/user-995.slice/user@995.service/vps.slice/vps-mcp');
-    expect(projectWorkloadCgroupParent(0)).toBe('/user.slice/user-0.slice/user@0.service/vps.slice/vps-mcp');
+  it('uses the dedicated systemd-managed workload slice as the Podman cgroup parent', () => {
+    expect(projectWorkloadCgroupParent(995)).toBe('vps.slice');
+    expect(projectWorkloadCgroupParent(0)).toBe('vps.slice');
     expect(() => projectWorkloadCgroupParent(-1)).toThrow('Invalid sandbox UID');
   });
 
@@ -183,7 +183,7 @@ describe('project-private Podman pod contract', () => {
   it('inspects legacy pods for migration without treating them as startable', () => {
     const legacy = {
       ...pod,
-      CgroupParent: 'vps-sandbox-workloads.slice',
+      CgroupParent: `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp`,
       SharedNamespaces: ['net', 'ipc'],
       Containers: [
         { Id: pod.InfraContainerID, State: 'running' },
@@ -192,7 +192,7 @@ describe('project-private Podman pod contract', () => {
     };
     expect(validateProjectPodMigrationInspection(legacy, repositoryId)).toMatchObject({
       name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID,
-      cgroupParent: 'vps-sandbox-workloads.slice',
+      cgroupParent: `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp`,
       containers: [{ id: pod.InfraContainerID }, { id: 'c'.repeat(64) }],
     });
     expect(() => validateProjectPodInspection(legacy, repositoryId)).toThrow('share only');
@@ -207,7 +207,7 @@ describe('project-private Podman pod contract', () => {
   });
 
   it('allows a legacy cgroup parent only for removal, never for normal pod validation', () => {
-    const legacy = { ...pod, CgroupParent: 'vps-sandbox-workloads.slice' };
+    const legacy = { ...pod, CgroupParent: `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp` };
     expect(validateProjectPodRemovalInspection(legacy, repositoryId)).toMatchObject({
       name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID,
     });
