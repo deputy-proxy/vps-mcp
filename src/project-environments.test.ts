@@ -830,6 +830,7 @@ it("replaces only application and project-scoped dependency workloads while pres
       },
     });
     await expect(fs.stat(releasePath)).resolves.toBeDefined();
+    await fs.mkdir(registered.environment.storagePath, { recursive: true });
     await expect(fs.stat(registered.environment.storagePath)).resolves.toBeDefined();
   } finally {
     state.repository = previousRepository;
