@@ -13,7 +13,7 @@ beforeAll(async () => {
 
 it("lists the Laravel profile as definition-only with a bounded resource plan", () => {
   const result = listServiceProfiles();
-  expect(result.count).toBe(8);
+  expect(result.count).toBe(9);
   expect(result.profiles[0]).toMatchObject({
     id: "laravel-php",
     version: 1,
@@ -72,7 +72,7 @@ it("keeps the PHP-FPM acceptance profile restricted to its original disposable r
 
 it("exposes a shared MySQL acceptance profile with optional per-project Redis, restricted to the two disposable repositories", () => {
   const result = listServiceProfiles({ includeDefinitionOnly: false });
-  expect(result.count).toBe(2);
+  expect(result.count).toBe(3);
   const profile = result.profiles.find((item) => item.id === "project-dependency-acceptance");
   expect(profile).toMatchObject({
     id: "project-dependency-acceptance", version: 2, readiness: "deployable",
@@ -100,6 +100,24 @@ it("exposes a shared MySQL acceptance profile with optional per-project Redis, r
   expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-toti-invatam-org-44fadec4d6")).toThrow("restricted to its disposable acceptance repositories");
   expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-vps-mcp-01d9433d21")).toThrow("restricted to its disposable acceptance repositories");
   expect(() => assertServiceProfileDeployable(getServiceProfile("project-dependency-acceptance", 1))).toThrow("definition-only and cannot be provisioned");
+});
+
+
+it("keeps the original shared infrastructure acceptance profile immutable and adds v3 with the rebuilt mount-safe image", () => {
+  const v2 = getServiceProfile("project-dependency-acceptance", 2);
+  expect(v2.runtime.imageDigest).toBe("ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:10a7f5152d0bea6be3bde3ea3c6697154f20245128372833629a6d547e298b72");
+  const v3 = getServiceProfile("project-dependency-acceptance", 3);
+  expect(v3).toMatchObject({
+    version: 3, readiness: "deployable",
+    runtime: { imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:5e7c277cf4a448506945319c6a460b4bfcfcb02d91d435e01551376688f4142b6496" },
+    acceptanceRepositoryIds: [
+      "deputy-proxy-vps-mcp-isolation-a-947747feeb",
+      "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
+    ],
+  });
+  expect(v3.dependencies).toEqual(v2.dependencies);
+  expect(serviceProfileReservationResources(v3, ["mysql"])).toEqual({ cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 });
+  expect(serviceProfileReservationResources(v3, ["mysql", "redis"])).toEqual({ cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 });
 });
 
 it("returns isolated profile copies so callers cannot mutate the catalog", () => {

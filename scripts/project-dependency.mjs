@@ -7,11 +7,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const REPOSITORY_ID = /^[a-z0-9][a-z0-9._-]{1,199}$/i;
 const IMAGE = /^[a-z0-9][a-z0-9._/:+-]{0,180}@sha256:[a-f0-9]{64}$/i;
 export const APPROVED_PROJECT_SERVICE_IMAGES = Object.freeze([
-  'ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:10a7f5152d0bea6be3bde3ea3c6697154f20245128372833629a6d547e298b72',
+  'ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:5e7c277cf4a448506945319c6a460b4fcfcb02d91d435e01551376688f4142b6496',
 ]);
 export const PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE = Object.freeze({
   profileId: "project-dependency-acceptance",
-  profileVersion: 2,
+  profileVersion: 3,
   repositoryIds: Object.freeze([
     "deputy-proxy-vps-mcp-isolation-a-947747feeb",
     "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
@@ -43,7 +43,7 @@ export const APPROVED_PROJECT_DEPENDENCY_IMAGES = Object.freeze([
 ]);
 export const DEPENDENCIES = Object.freeze({
   mysql: { target: '/var/lib/mysql', secretFiles: ['mysql-root-password', 'mysql-root.cnf'], hostSecretFiles: ['initialize.sql'], command: ['mysqld'], port: 3306 },
-  redis: { target: '/data', secretFiles: ['redis-users.acl', 'redis.conf'], hostSecretFiles: ['redis-app-password'], command: ['redis-server', '/run/secrets/redis.conf'], port: 6379 },
+  redis: { target: '/data', secretFiles: ['redis-users.acl'], hostSecretFiles: ['redis-app-password'], command: ['redis-server'], port: 6379 },
 });
 export const PROJECT_DEPENDENCY_RESOURCES = Object.freeze({
   redis: Object.freeze({ cpuMilli: 200, memoryMiB: 256, pids: 64, diskMiB: 1024 }),
@@ -58,10 +58,12 @@ function validateResources(resources) {
   assert(resources.diskMiB >= 128 && resources.diskMiB <= 102400, 'Dependency disk reservation is outside the supported range');
 }
 
-export function projectDependencyWorkloadId(environmentId, dependency) {
+export function projectDependencyWorkloadId(environmentId, dependency, profileVersion = 2) {
   assert(UUID.test(environmentId), 'Invalid project environment identity');
   assert(Object.hasOwn(DEPENDENCIES, dependency), 'Unsupported project dependency');
-  const hash = createHash('sha256').update(`${environmentId}:${dependency}`).digest('hex');
+  assert(Number.isInteger(profileVersion) && profileVersion >= 1 && profileVersion <= 1000, 'Invalid project dependency profile version');
+  const identity = profileVersion >= 3 ? `${environmentId}:${dependency}:v${profileVersion}` : `${environmentId}:${dependency}`;
+  const hash = createHash('sha256').update(identity).digest('hex');
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 

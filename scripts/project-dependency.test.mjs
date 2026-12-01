@@ -49,7 +49,7 @@ describe('project dependency runtime contract', () => {
     expect(DEPENDENCIES.mysql.secretFiles).toEqual(['mysql-root-password', 'mysql-root.cnf']);
     expect(DEPENDENCIES.mysql.hostSecretFiles).toContain('initialize.sql');
     expect(DEPENDENCIES.mysql.hostSecretFiles).toEqual(['initialize.sql']);
-    expect(DEPENDENCIES.redis.secretFiles).toEqual(['redis-users.acl', 'redis.conf']);
+    expect(DEPENDENCIES.redis.secretFiles).toEqual(['redis-users.acl']);
     expect(DEPENDENCIES.redis.hostSecretFiles).toEqual(['redis-app-password']);
   });
 
@@ -71,7 +71,7 @@ describe('project dependency runtime contract', () => {
 
   it('derives deterministic, distinct dependency workload identities', () => {
     expect(projectDependencyWorkloadId(environmentId, 'mysql')).toBe(mysqlId);
-    expect(projectDependencyWorkloadId(environmentId, 'mysql')).not.toBe(projectDependencyWorkloadId(environmentId, 'redis'));
+    expect(projectDependencyWorkloadId(environmentId, 'mysql')).not.toBe(projectDependencyWorkloadId(environmentId, 'redis', 3));
     expect(() => projectDependencyWorkloadId('bad', 'mysql')).toThrow('Invalid project environment identity');
   });
 
@@ -90,12 +90,13 @@ describe('project dependency runtime contract', () => {
   });
 
   it('pins approved MySQL 8 and Redis 8 images and builds Redis as ephemeral authenticated cache', () => {
-    expect(APPROVED_PROJECT_SERVICE_IMAGES).toEqual(['ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:10a7f5152d0bea6be3bde3ea3c6697154f20245128372833629a6d547e298b72']);
+    expect(APPROVED_PROJECT_SERVICE_IMAGES).toEqual(['ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:5e7c277cf4a448506945319c6a460b4fcfcb02d91d435e01551376688f4142b6496']);
+    expect(PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.profileVersion).toBe(3);
     expect(APPROVED_PROJECT_DEPENDENCY_IMAGES).toEqual([
       'dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1',
       'dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae',
     ]);
-    const redisId = projectDependencyWorkloadId(environmentId, 'redis');
+    const redisId = projectDependencyWorkloadId(environmentId, 'redis', 3);
     const mounts = dependencyStagingPaths(repositoryId, redisId);
     const args = buildProjectDependencyCreateArgs({
       workloadId: redisId, repositoryId, environmentId, dependency: 'redis', image: APPROVED_PROJECT_DEPENDENCY_IMAGES[1],
@@ -105,9 +106,9 @@ describe('project dependency runtime contract', () => {
     expect(args).toContain('--tmpfs');
     expect(args).toContain('/data:rw,nosuid,nodev,noexec,size=64m,mode=1777');
     expect(args).toContain('redis-server');
-    expect(args).toContain('/run/secrets/redis.conf');
+    expect(args).not.toContain('/run/secrets/redis.conf');
     expect(args).toContain(`type=bind,src=${mounts.secrets}/redis-users.acl,dst=/run/secrets/redis-users.acl,ro,nosuid,nodev`);
-    expect(args).toContain(`type=bind,src=${mounts.secrets}/redis.conf,dst=/run/secrets/redis.conf,ro,nosuid,nodev`);
+
     expect(args).not.toContain('--publish');
     expect(args).not.toContain('--network=host');
     expect(args).not.toContain('--user');
@@ -115,7 +116,7 @@ describe('project dependency runtime contract', () => {
   });
 
   it('fails closed for unpinned images, wrong mounts, wrong pod and over-reservation', () => {
-    const redisId = projectDependencyWorkloadId(environmentId, 'redis');
+    const redisId = projectDependencyWorkloadId(environmentId, 'redis', 3);
     const mounts = dependencyStagingPaths(repositoryId, redisId);
     const redisImage = APPROVED_PROJECT_DEPENDENCY_IMAGES[1];
     const redisResources = { cpuMilli: 200, memoryMiB: 256, pids: 64, diskMiB: 1024 };
@@ -128,7 +129,7 @@ describe('project dependency runtime contract', () => {
   });
 
   it('passes canonical secret mounts into Redis runtime inspection and validates them', () => {
-    const redisId = projectDependencyWorkloadId(environmentId, 'redis');
+    const redisId = projectDependencyWorkloadId(environmentId, 'redis', 3);
     const redisImage = APPROVED_PROJECT_DEPENDENCY_IMAGES[1];
     const mounts = dependencyStagingPaths(repositoryId, redisId);
     const record = { id: redisId, repositoryId, environmentId, dependency: 'redis', image: redisImage, dependencyMounts: mounts };

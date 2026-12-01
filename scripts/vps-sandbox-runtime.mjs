@@ -2509,17 +2509,29 @@ async function runAuthenticatedRedisCommand(record, runtimeId, command, expected
   return output[1];
 }
 
+async function configureRedisAcl(record, runtimeId) {
+  assert(record.dependency === 'redis' && typeof record.dependencyMounts?.secrets === 'string', 'Redis secret mount identity is missing');
+  const password = (await fs.readFile(path.join(record.dependencyMounts.secrets, 'redis-app-password'), 'utf8')).trim();
+  assert(/^[A-Za-z0-9_-]{32,128}$/.test(password), 'Redis application credential file is invalid');
+  // The DHI image ships only its bundled immutable config. Configure the
+  // project-local ACL through Redis' protocol, keeping credentials on stdin.
+  const input = `ACL SETUSER default off\nACL SETUSER app reset on >${password} ~* &* +@all\n`;
+  const result = await runPodmanWithInput(['exec', '-i', runtimeId, 'redis-cli'], input, 10_000, 8192);
+  const output = result.stdout.trim().split('\n');
+  assert(output.length === 2 && output.every((line) => line === 'OK'), 'Redis project ACL configuration did not return OK');
+  return true;
+}
+
 async function projectDependencyHealth(record, runtimeId) {
   const command = dependencyHealthCommand(record.dependency);
   try {
-    if (record.dependency === 'redis') await runAuthenticatedRedisCommand(record, runtimeId, 'PING', 'PONG');
+    if (record.dependency === 'redis') { await configureRedisAcl(record, runtimeId); await runAuthenticatedRedisCommand(record, runtimeId, 'PING', 'PONG'); }
     else await runPodman(['exec', runtimeId, ...command], 5000, 8192);
     return { status: 'healthy', checks: [record.dependency === 'mysql' ? 'mysql-authenticated-ping' : 'redis-authenticated-ping'] };
   } catch (error) {
     return { status: 'unhealthy', checks: [error instanceof Error ? error.message.slice(0, 160) : 'health probe failed'] };
   }
 }
-
 async function createProjectDependencyWorkload(request) {
   const id = safeId(request.workloadId);
   const repositoryId = safeRepositoryId(request.repositoryId);

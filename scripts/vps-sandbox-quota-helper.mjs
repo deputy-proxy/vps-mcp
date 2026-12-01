@@ -514,7 +514,7 @@ function prepareSharedMysqlProjectSecrets(repositoryId,environmentId,redisEnable
   if(!match)throw Error('Existing Redis ACL file does not match the isolated application-user policy');
   redisPassword=match[1];
   if(writeIfAbsent(path.join(redis,'redis-app-password'),redisPassword)!==redisPassword)throw Error('Existing Redis application credential does not match its protected ACL');
-  const redisConfig='bind 0.0.0.0\nprotected-mode yes\naclfile /run/secrets/redis-users.acl\ndir /data\nsave ""\nappendonly no\n';
+  const redisConfig='bind 0.0.0.0\nprotected-mode yes\ndir /data\nsave ""\nappendonly no\n';
   if(writeIfAbsent(path.join(redis,'redis.conf'),redisConfig)!==redisConfig)throw Error('Existing Redis configuration does not match its isolated cache policy');
  }
  writeIfAbsent(path.join(backupSecrets,'backup.key'),randomBytes(32).toString('base64url'));
@@ -674,8 +674,8 @@ export function prepareProjectDependencySecrets(repositoryId,environmentId,mysql
   if(!redisPasswordMatch)throw Error('Existing Redis ACL file does not match the isolated application-user policy');
   redisPassword=redisPasswordMatch[1];
   if(writeIfAbsent(path.join(redis,'redis-app-password'),redisPassword)!==redisPassword)throw Error('Existing Redis application credential does not match its protected ACL');
-  const redisConfig='bind 0.0.0.0\nprotected-mode yes\naclfile /run/secrets/redis-users.acl\ndir /data\nsave ""\nappendonly no\n';
-  if(writeIfAbsent(path.join(redis,'redis.conf'),redisConfig)!==redisConfig)throw Error('Existing Redis configuration does not match the approved ephemeral-cache policy');
+  const redisConfig='';
+  
  }
  writeIfAbsent(path.join(backupSecrets,'backup.key'),randomBytes(32).toString('base64url'));
  const backups=path.join(environment,'backups');

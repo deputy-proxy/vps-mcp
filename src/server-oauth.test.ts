@@ -140,7 +140,7 @@ describe("server-level OAuth boundary", () => {
     const listed = await request("tools/list", 3, {}, "integration-test-token");
     expect(listed.status).toBe(200);
     const tools = parseSse(await listed.text()).result.tools ?? [];
-    expect(tools).toHaveLength(71);
+    expect(tools).toHaveLength(72);
     for (const tool of tools) {
       expect(tool).not.toHaveProperty("_meta.securitySchemes");
     }
