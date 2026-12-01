@@ -16,7 +16,17 @@ import { resourceBudget, calculateResourceUsage, evaluateResourceRequest, cleanu
 
 const execFileAsync = promisify(execFile);
 const SOCKET = '/run/vps-sandbox-runtime.sock';
-const QUOTA_SOCKET = '/run/vps-sandbox-quota.sock';
+const QUOTA_SOCKET = '/run/async function configureRedisAcl(record, runtimeId) {
+  assert(record.dependency === 'redis' && typeof record.dependencyMounts?.secrets === 'string', 'Redis secret mount identity is missing');
+  const aclPath = '/run/secrets/redis-users.acl';
+  // Load the mounted ACL over the Redis protocol. The DHI image deliberately
+  // ships only its supported immutable config at /etc/redis/redis.conf.
+  const result = await runPodmanWithInput(['exec', '-i', runtimeId, 'redis-cli'], `ACL LOAD\\n`, 10_000, 8192);
+  assert(result.stdout.trim() === 'OK', 'Redis ACL LOAD did not return OK');
+  return true;
+}
+
+vps-sandbox-quota.sock';
 const EGRESS_PROXY_HOST = 'http://127.0.0.1:3128';
 const EGRESS_PROXY_CONTAINER = 'http://10.0.2.2:3128';
 function restrictedTaskEgressEnabled() {
@@ -2512,7 +2522,7 @@ async function runAuthenticatedRedisCommand(record, runtimeId, command, expected
 async function projectDependencyHealth(record, runtimeId) {
   const command = dependencyHealthCommand(record.dependency);
   try {
-    if (record.dependency === 'redis') await runAuthenticatedRedisCommand(record, runtimeId, 'PING', 'PONG');
+    if (record.dependency === 'redis') { await configureRedisAcl(record, runtimeId); await runAuthenticatedRedisCommand(record, runtimeId, 'PING', 'PONG'); }
     else await runPodman(['exec', runtimeId, ...command], 5000, 8192);
     return { status: 'healthy', checks: [record.dependency === 'mysql' ? 'mysql-authenticated-ping' : 'redis-authenticated-ping'] };
   } catch (error) {
