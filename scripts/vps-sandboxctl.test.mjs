@@ -27,7 +27,7 @@ describe('privileged runtime helper command construction', () => {
     expect(args).toContain('--property=ProtectSystem=strict');
     expect(args).toContain('--property=InaccessiblePaths=/etc/vps-mcp /opt/vps-mcp /srv/vps-mcp /root');
     expect(args.at(-3)).toBe('/usr/bin/bash');
-    expect(script).toContain('docker.io/library/alpine:3.21');
+    expect(script).toContain('docker.io/library/alpine@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63');
     const acceptance = buildSystemdRunArgs('acceptance', 'vps-sandboxctl-acceptance-1234', '995');
     expect(acceptance.at(-1)).toContain('/usr/local/libexec/vps-mcp/rootless-runtime-acceptance.mjs');
   });

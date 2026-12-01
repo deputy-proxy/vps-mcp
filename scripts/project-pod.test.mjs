@@ -45,6 +45,9 @@ describe('project-private Podman pod contract', () => {
     expect(installer).toContain('export VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON=');
     expect(installer).toContain('setfacl -m u:vps-sandbox:--x,m::--x \"${configured_root}\"');
     expect(installer).toContain('install -d reapplies mode 0700');
+    expect(installer).toContain('/var/lib/vps-mcp-development/task-workspaces/worktrees');
+    expect(installer).toContain('APPROVED_PROJECT_SERVICE_IMAGES');
+    expect(installer).toContain('VPS_SANDBOX_ALLOWED_IMAGES');
     expect(installer).toContain('vps.slice');
     expect(installer).toContain('VPS_SANDBOX_GLOBAL_CPU_MILLI');
     expect(installer).toContain('VPS_SANDBOX_GLOBAL_MEMORY_MIB');

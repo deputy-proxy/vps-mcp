@@ -11,7 +11,7 @@ import {
 } from './project-dependency.mjs';
 
 const PODMAN = '/usr/bin/podman';
-const IMAGE = 'docker.io/library/alpine:3.21';
+const IMAGE = 'docker.io/library/alpine@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63';
 const CGROUP_PARENT = process.env.VPS_SANDBOXCTL_CGROUP ?? '';
 const EXPECTED_CGROUP_PARENT = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp`;
 const checks = [];

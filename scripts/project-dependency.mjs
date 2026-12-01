@@ -7,7 +7,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const REPOSITORY_ID = /^[a-z0-9][a-z0-9._-]{1,199}$/i;
 const IMAGE = /^[a-z0-9][a-z0-9._/:+-]{0,180}@sha256:[a-f0-9]{64}$/i;
 export const APPROVED_PROJECT_SERVICE_IMAGES = Object.freeze([
-  'ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:5e7c277cf4a448506945319c6a460b4fcfcb02d91d435e01551376688f4142b6496',
+  'ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:4eff11ef8eec66dca99e4b3eb9b643918f646bc018926ca540d1898bbd12428b',
 ]);
 export const PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE = Object.freeze({
   profileId: "project-dependency-acceptance",

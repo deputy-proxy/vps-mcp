@@ -281,7 +281,7 @@ PROFILES.push(projectDependencyAcceptanceV2);
 const projectDependencyAcceptanceV3 = structuredClone(projectDependencyAcceptanceV2);
 projectDependencyAcceptanceV3.version = 3;
 projectDependencyAcceptanceV3.displayName = "Shared infrastructure acceptance v3 (MySQL shared, Redis optional)";
-projectDependencyAcceptanceV3.runtime.imageDigest = "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:5e7c277cf4a448506945319c6a460b4bfcfcb02d91d435e01551376688f4142b6496";
+projectDependencyAcceptanceV3.runtime.imageDigest = "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:4eff11ef8eec66dca99e4b3eb9b643918f646bc018926ca540d1898bbd12428b";
 PROFILES.push(projectDependencyAcceptanceV3);
 
 
