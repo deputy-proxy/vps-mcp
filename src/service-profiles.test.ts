@@ -75,12 +75,12 @@ it("exposes a shared MySQL-only acceptance profile, restricted to the two dispos
   expect(result.count).toBe(11);
   const profile = result.profiles.find((item) => item.id === "project-dependency-acceptance" && item.version === 4);
   expect(profile).toMatchObject({
-    id: "project-dependency-acceptance", version: 4, readiness: "definition-only",
+    id: "project-dependency-acceptance", version: 4, readiness: "deployable",
     acceptanceRepositoryIds: [
       "deputy-proxy-vps-mcp-isolation-a-947747feeb",
       "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
     ],
-    runtime: { imageDigest: null, user: "non-root" },
+    runtime: { imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:455b0e88a958e5a848bc1a13c946ae5060c5e37710ae12f1959f5878954045dc", user: "non-root" },
     dependencies: [
       { name: "mysql", required: true, scope: "shared", databaseQuotaMiB: 1536, maxConnections: 12,
         credentialMode: "project-database-user", isolation: "shared-service-unix-socket",
@@ -92,7 +92,7 @@ it("exposes a shared MySQL-only acceptance profile, restricted to the two dispos
   });
   expect(serviceProfileReservationResources(profile!, ["mysql"])).toEqual({ cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 });
   expect(profile!.dependencies.map((dependency) => dependency.name)).toEqual(["mysql"]);
-  expect(() => assertServiceProfileDeployable(profile!)).toThrow("definition-only and cannot be provisioned");
+  expect(() => assertServiceProfileDeployable(profile!)).not.toThrow();
   expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-vps-mcp-isolation-a-947747feeb")).not.toThrow();
   expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0")).not.toThrow();
   expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-toti-invatam-org-44fadec4d6")).toThrow("restricted to its disposable acceptance repositories");
@@ -121,7 +121,7 @@ it("keeps the original shared infrastructure acceptance profile immutable and ad
 
 it("defines Laravel v6 as the Redis-free shared-MySQL development/staging baseline", () => {
   const profile = getServiceProfile("laravel-php", 6);
-  expect(profile).toMatchObject({ version: 6, readiness: "definition-only", displayName: "Laravel / PHP 8.4 (shared MySQL, no Redis)" });
+  expect(profile).toMatchObject({ version: 6, readiness: "definition-only", displayName: "Laravel / PHP 8.4 (shared MySQL, no Redis)", runtime: { imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:455b0e88a958e5a848bc1a13c946ae5060c5e37710ae12f1959f5878954045dc" } });
   expect(profile.dependencies.map((dependency) => dependency.name)).toEqual(["mysql"]);
   expect(profile.dependencies[0]).toMatchObject({ scope: "shared", credentialMode: "project-database-user", isolation: "shared-service-unix-socket" });
   expect(serviceProfileReservationResources(profile)).toEqual({ cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 });

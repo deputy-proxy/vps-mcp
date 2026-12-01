@@ -28,7 +28,7 @@ The profile catalog is exposed through project-environment.profile.list. Profile
 
 Laravel/PHP is the first profile family. Versions 1–5 remain immutable historical contracts. Version 6 is the current development/staging contract: PHP-FPM plus the centrally managed shared MySQL service only. Redis is not a dependency of the current baseline. Queue workers and the scheduler remain disabled until multi-process project-service supervision is implemented.
 
-Version 6 declares shared MySQL as its only infrastructure dependency. The environment registry records the enabled dependency selection and preserves historical schema-v1/v2 identities during migration. New environments reserve the PHP-FPM vector only; shared MySQL capacity is reserved once globally and project database quotas are accounted separately. The current profile remains definition-only until its Redis-free runtime image is rebuilt, scanned and approved and disposable-project acceptance is completed.
+Version 6 declares shared MySQL as its only infrastructure dependency. The environment registry records the enabled dependency selection and preserves historical schema-v1/v2 identities during migration. New environments reserve the PHP-FPM vector only; shared MySQL capacity is reserved once globally and project database quotas are accounted separately. The current profile has a CI-built, smoke-tested and vulnerability-scanned immutable runtime digest, but remains definition-only until disposable-project acceptance is completed.
 
 The Laravel profile's storage and logs mounts are intentionally nested: the project storage bind is mounted first at `/app/storage`, then the isolated logs bind overlays `/app/storage/logs`. The cache mount is separate at `/app/bootstrap/cache`. The profile validator permits only this explicit storage/logs nesting and rejects duplicate targets or any other nested mount relationship. The runtime stages each source independently through the quota broker and verifies its repository/workload identity and mount options.
 
@@ -80,7 +80,7 @@ Resource governance accounts PHP-FPM and every enabled dependency against the sa
 
 The earlier sections describing per-project MySQL or Redis dependency containers are historical implementation details, not the current target architecture. The target is one centrally managed MySQL service per VPS with a separate database, least-privilege user, quota and constrained connection path for each project. Redis is excluded from the development/staging baseline. The application runtimes and project-owned data remain isolated per repository.
 
-See [Shared project infrastructure services](./shared-project-services.md) for the security boundary, network constraints, migration requirements, and acceptance matrix. Laravel profile v6 remains definition-only until its Redis-free runtime image and complete live acceptance gates are approved.
+See [Shared project infrastructure services](./shared-project-services.md) for the security boundary, network constraints, migration requirements, and acceptance matrix. Laravel profile v6 has a pinned, CI-verified Redis-free runtime image and remains definition-only until complete live acceptance gates are approved.
 
 
 ## Current development/staging baseline (Issue #215 decision, 2026-12-01)

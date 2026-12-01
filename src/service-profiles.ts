@@ -173,7 +173,7 @@ const laravelPhpV6 = structuredClone(laravelPhpV5);
 laravelPhpV6.version = 6;
 laravelPhpV6.displayName = "Laravel / PHP 8.4 (shared MySQL, no Redis)";
 laravelPhpV6.dependencies = laravelPhpV6.dependencies.filter((dependency) => dependency.name === "mysql");
-laravelPhpV6.runtime.imageDigest = null;
+laravelPhpV6.runtime.imageDigest = "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:455b0e88a958e5a848bc1a13c946ae5060c5e37710ae12f1959f5878954045dc";
 PROFILES.push(laravelPhpV6);
 
 
@@ -299,8 +299,8 @@ PROFILES.push(projectDependencyAcceptanceV3);
 const projectDependencyAcceptanceV4 = structuredClone(projectDependencyAcceptanceV3);
 projectDependencyAcceptanceV4.version = 4;
 projectDependencyAcceptanceV4.displayName = "Shared infrastructure acceptance v4 (MySQL only)";
-projectDependencyAcceptanceV4.readiness = "definition-only";
-projectDependencyAcceptanceV4.runtime.imageDigest = null;
+projectDependencyAcceptanceV4.readiness = "deployable";
+projectDependencyAcceptanceV4.runtime.imageDigest = "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:455b0e88a958e5a848bc1a13c946ae5060c5e37710ae12f1959f5878954045dc";
 projectDependencyAcceptanceV4.dependencies = projectDependencyAcceptanceV4.dependencies.filter((dependency) => dependency.name === "mysql");
 PROFILES.push(projectDependencyAcceptanceV4);
 
