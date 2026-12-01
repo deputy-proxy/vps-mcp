@@ -130,11 +130,11 @@ export function collectSnapshot() {
     hostControlGroup && /^\/system\.slice\/vps-sandboxctl-[a-z]+-[0-9]+\.service$/.test(hostControlGroup)
   );
   const sandboxUid = command('id', ['-u', RUNTIME_USER]);
-  const workloadSlice = 'vps.slice';
+  const workloadSlice = 'vps-sandbox-workloads.slice';
   const workloadControlGroup = command('systemctl', ['--user', 'show', workloadSlice, '--property=ControlGroup', '--value']);
   const workloadActiveState = command('systemctl', ['--user', 'show', workloadSlice, '--property=ActiveState', '--value']);
   const expectedWorkloadControlGroup = sandboxUid
-    ? `/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service/${workloadSlice}`
+    ? `/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service/vps.slice/vps-sandbox.slice/${workloadSlice}`
     : null;
   const workloadCgroup = workloadControlGroup && workloadControlGroup === expectedWorkloadControlGroup
     ? `/sys/fs/cgroup${workloadControlGroup}` : null;

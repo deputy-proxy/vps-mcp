@@ -13,7 +13,7 @@ import {
 const PODMAN = '/usr/bin/podman';
 const IMAGE = 'docker.io/library/alpine@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63';
 const CGROUP_PARENT = process.env.VPS_SANDBOXCTL_CGROUP ?? '';
-const EXPECTED_CGROUP_PARENT = 'vps.slice';
+const EXPECTED_CGROUP_PARENT = 'vps-sandbox-workloads.slice';
 const checks = [];
 const add = (id, ok, detail) => {
   checks.push({ id, status: ok ? 'pass' : 'fail', detail });
@@ -83,7 +83,7 @@ function isInDedicatedWorkloadSlice(container) {
   const cgroupPath = container?.State?.CgroupPath ?? container?.CgroupPath;
   if (typeof cgroupPath !== 'string' || cgroupPath.length === 0) return false;
   const normalized = cgroupPath.startsWith('/') ? cgroupPath : `/${cgroupPath}`;
-  const expected = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/`;
+  const expected = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-sandbox.slice/vps-sandbox-workloads.slice/`;
   return normalized.startsWith(expected);
 }
 function projectDependencyAcceptance(taskContainerName) {
@@ -318,7 +318,7 @@ function main() {
   }
 
   if (CGROUP_PARENT !== EXPECTED_CGROUP_PARENT) {
-    console.error('Acceptance suite requires the fixed systemd-managed vps.slice workload parent.');
+    console.error('Acceptance suite requires the fixed systemd-managed vps-sandbox-workloads.slice parent.');
     process.exit(77);
   }
 

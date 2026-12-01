@@ -34,9 +34,9 @@ function cgroupChecks() {
     'CGROUP=$(systemctl show "$UNIT" --property=ControlGroup --value)',
     'case "$CGROUP" in /system.slice/vps-sandboxctl-*.service) ;; *) echo "Transient diagnostic unit is outside the expected boundary: $CGROUP" >&2; exit 1 ;; esac',
     'SANDBOX_UID=$(id -u vps-sandbox)',
-    'WORKLOAD_SLICE=vps.slice',
+    'WORKLOAD_SLICE=vps-sandbox-workloads.slice',
     'WORKLOAD_CGROUP=$(systemctl --user show "$WORKLOAD_SLICE" --property=ControlGroup --value)',
-    'EXPECTED_WORKLOAD_CGROUP="/user.slice/user-${SANDBOX_UID}.slice/user@${SANDBOX_UID}.service/${WORKLOAD_SLICE}"',
+    'EXPECTED_WORKLOAD_CGROUP="/user.slice/user-${SANDBOX_UID}.slice/user@${SANDBOX_UID}.service/vps.slice/vps-sandbox.slice/${WORKLOAD_SLICE}"',
     'test "$WORKLOAD_CGROUP" = "$EXPECTED_WORKLOAD_CGROUP" || { echo "Workload slice is outside its dedicated user hierarchy: $WORKLOAD_CGROUP" >&2; exit 1; }',
     'WORKLOAD_PATH="/sys/fs/cgroup$WORKLOAD_CGROUP"',
     'test "$(systemctl --user show "$WORKLOAD_SLICE" --property=ActiveState --value)" = active',
@@ -50,7 +50,7 @@ function cgroupChecks() {
     'PIDS_MAX=$(cat "$WORKLOAD_PATH/pids.max")',
     'case "$MEMORY_MAX:$PIDS_MAX" in *max*) echo "Workload aggregate memory/PID limits must be finite" >&2; exit 1 ;; esac',
     'test "$MEMORY_MAX" -gt 0 && test "$PIDS_MAX" -gt 0',
-    'export VPS_SANDBOXCTL_CGROUP="vps.slice"',
+    'export VPS_SANDBOXCTL_CGROUP="vps-sandbox-workloads.slice"',
     'echo "Dedicated workload slice verified: $WORKLOAD_CGROUP cpu.max=$CPU_QUOTA $CPU_PERIOD memory.max=$MEMORY_MAX pids.max=$PIDS_MAX"',
     'echo "SYSTEMD USER WORKLOAD SLICE CHECK PASSED"',
   ].join(String.fromCharCode(10));
@@ -84,14 +84,14 @@ export function buildSystemdRunArgs(operation, unitName, sandboxUid) {
     `--setenv=XDG_RUNTIME_DIR=/run/user/${sandboxUid}`,
     `--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${sandboxUid}/bus`,
     `--setenv=SANDBOX_UID=${sandboxUid}`,
-    '--setenv=WORKLOAD_SLICE=vps.slice',
+    '--setenv=WORKLOAD_SLICE=vps-sandbox-workloads.slice',
     '--setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin',
     '--property=WorkingDirectory=/var/lib/vps-sandbox',
     '--property=Delegate=cpu memory pids',
     '--property=DelegateSubgroup=init.scope',
     '--property=NoNewPrivileges=no',
     // The system manager performs capability and namespace setup before dropping to the dedicated sandbox UID.
-    // Podman delegates workload scopes to the dedicated vps-sandbox user-manager slice.
+    // Podman delegates workload scopes to the explicitly quota-bounded workload slice.
     '--property=ProtectSystem=strict',
     '--property=ProtectHome=read-only',
     `--property=InaccessiblePaths=${PROTECTED_HOST_PATHS.join(' ')}`,

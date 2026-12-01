@@ -53,15 +53,17 @@ describe('project-private Podman pod contract', () => {
     expect(installer).toContain('VPS_SANDBOX_GLOBAL_MEMORY_MIB');
     expect(installer).toContain('systemctl --user start vps.slice');
     expect(installer).toContain('systemctl --user set-property --runtime vps.slice CPUWeight=100');
+    expect(installer).toContain('systemctl --user set-property --runtime vps-sandbox-workloads.slice');
+    expect(installer).toContain('systemctl --user start vps-sandbox-workloads.slice');
     expect(installer).toContain('CPUQuota=${CPU_QUOTA}');
     const aggregateSlice = fs.readFileSync(path.join(process.cwd(), 'systemd/user/vps.slice.in'), 'utf8');
     expect(aggregateSlice).toContain('CPUQuota=@@CPU_QUOTA@@');
     expect(aggregateSlice).toContain('MemoryMax=@@MEMORY_MAX@@');
     expect(aggregateSlice).toContain('TasksMax=@@GLOBAL_PIDS@@');
-    const legacySlice = fs.readFileSync(path.join(process.cwd(), 'systemd/user/vps-sandbox-workloads.slice.in'), 'utf8');
-    expect(legacySlice).toContain('CPUQuota=@@CPU_QUOTA@@');
-    expect(legacySlice).toContain('MemoryMax=@@MEMORY_MAX@@');
-    expect(legacySlice).toContain('TasksMax=@@GLOBAL_PIDS@@');
+    const workloadSlice = fs.readFileSync(path.join(process.cwd(), 'systemd/user/vps-sandbox-workloads.slice.in'), 'utf8');
+    expect(workloadSlice).toContain('CPUQuota=@@CPU_QUOTA@@');
+    expect(workloadSlice).toContain('MemoryMax=@@MEMORY_MAX@@');
+    expect(workloadSlice).toContain('TasksMax=@@GLOBAL_PIDS@@');
   });
 
   it('derives stable, repository-specific pod names', () => {
@@ -71,8 +73,8 @@ describe('project-private Podman pod contract', () => {
   });
 
   it('uses the dedicated systemd-managed workload slice as the Podman cgroup parent', () => {
-    expect(projectWorkloadCgroupParent(995)).toBe('vps.slice');
-    expect(projectWorkloadCgroupParent(0)).toBe('vps.slice');
+    expect(projectWorkloadCgroupParent(995)).toBe('vps-sandbox-workloads.slice');
+    expect(projectWorkloadCgroupParent(0)).toBe('vps-sandbox-workloads.slice');
     expect(() => projectWorkloadCgroupParent(-1)).toThrow('Invalid sandbox UID');
   });
 
@@ -183,7 +185,7 @@ describe('project-private Podman pod contract', () => {
   it('inspects legacy pods for migration without treating them as startable', () => {
     const legacy = {
       ...pod,
-      CgroupParent: `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp`,
+      CgroupParent: 'vps.slice',
       SharedNamespaces: ['net', 'ipc'],
       Containers: [
         { Id: pod.InfraContainerID, State: 'running' },
@@ -192,7 +194,7 @@ describe('project-private Podman pod contract', () => {
     };
     expect(validateProjectPodMigrationInspection(legacy, repositoryId)).toMatchObject({
       name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID,
-      cgroupParent: `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp`,
+      cgroupParent: 'vps.slice',
       containers: [{ id: pod.InfraContainerID }, { id: 'c'.repeat(64) }],
     });
     expect(() => validateProjectPodInspection(legacy, repositoryId)).toThrow('share only');
