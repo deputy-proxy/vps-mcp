@@ -86,12 +86,8 @@ printf '[client]\nuser=app\npassword=%s\nhost=127.0.0.1\nprotocol=TCP\n' "$MYSQL
   | docker exec -i "$MYSQL_NAME" mysql --defaults-extra-file=/dev/stdin -e 'SELECT 1' app >/dev/null
 
 # The DHI image is deliberately run with its bundled immutable config.
-# ACL users are configured after startup over stdin, without overriding its
-# config path or putting the application password in argv/environment.
-printf 'placeholder\\n' > "$TMP_DIR/redis-runtime-secrets/acl-placeholder"
-chmod 0440 "$TMP_DIR/redis-runtime-secrets/acl-placeholder"
-chown_for_container "$TMP_DIR/redis-runtime-secrets/acl-placeholder"
-
+# Configure project ACL users after startup over stdin without overriding the
+# vendor config path or placing the application password in argv/environment.
 docker run --detach --name "$REDIS_NAME" --network none --read-only \
   --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 64 \
   --memory 256m --cpus 0.2 \
@@ -99,24 +95,13 @@ docker run --detach --name "$REDIS_NAME" --network none --read-only \
   --tmpfs /tmp:rw,nosuid,nodev,size=32m,uid=65532,gid=65532,mode=0700 \
   "$REDIS_IMAGE" >/dev/null
 
-acl_reply="$(printf 'ACL SETUSER default off\\nACL SETUSER app reset on >%s ~* &* +@all\\n' "$REDIS_APP_PASSWORD" \
+acl_reply="$(printf 'ACL SETUSER default off\nACL SETUSER app reset on >%s ~* &* +@all\n' "$REDIS_APP_PASSWORD" \
   | docker exec -i "$REDIS_NAME" redis-cli)"
-[[ "$(printf '%s\\n' "$acl_reply" | grep -c '^OK
-if [[ "$unauthenticated_response" == "PONG" ]]; then
-  echo 'Redis accepted an unauthenticated command' >&2
-  exit 1
-fi
-if [[ "$unauthenticated_response" != *NOAUTH* ]]; then
-  echo "Redis returned an unexpected unauthenticated response: $unauthenticated_response" >&2
-  exit 1
-fi
-
-echo 'Project dependency image smoke tests passed.'
-)" -eq 2 ]]
+[[ "$(printf '%s\n' "$acl_reply" | grep -c '^OK$')" -eq 2 ]]
 
 ready=false
 for _ in $(seq 1 45); do
-  if printf 'AUTH app %s\\nPING\\n' "$REDIS_APP_PASSWORD" \
+  if printf 'AUTH app %s\nPING\n' "$REDIS_APP_PASSWORD" \
     | docker exec -i "$REDIS_NAME" redis-cli 2>/dev/null \
     | tail -n 1 | grep -qx PONG; then ready=true; break; fi
   sleep 1
