@@ -224,9 +224,9 @@ if [[ "${UPDATED_ALLOWED_IMAGES}" != "${CURRENT_ALLOWED_IMAGES}" ]]; then
   mv -f "${RUNTIME_ENV_TMP}" "${RUNTIME_ENV}"
 fi
 
-# Rootless Podman uses cgroupfs beneath this delegated user-manager slice.
-# The explicit vps-mcp child is the stable parent for all managed containers
-# and pods; it inherits the aggregate ceilings configured on vps.slice.
+# Rootless Podman uses the systemd cgroup manager beneath the delegated user manager.
+# The dedicated workload slice is the stable parent for all managed containers
+# and pods, with its own ceilings nested beneath the VPS aggregate limit.
 read_runtime_setting() {
   local key="$1" value
   value="$(sed -n "s/^${key}=//p" "${RUNTIME_ENV}" | tail -n 1)"

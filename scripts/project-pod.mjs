@@ -16,7 +16,7 @@ export function projectPodName(repositoryId) {
 
 export function projectWorkloadCgroupParent(uid = process.getuid()) {
   if (!Number.isSafeInteger(uid) || uid < 0) throw new Error('Invalid sandbox UID for workload cgroup parent');
-  return 'vps.slice';
+  return 'vps-sandbox-workloads.slice';
 }
 
 function legacyProjectWorkloadCgroupParent(uid = process.getuid()) {
@@ -221,7 +221,7 @@ export function validateProjectPodMigrationInspection(value, repositoryId) {
     throw new Error('Project pod must not publish host ports');
   }
   if (pod.RestartPolicy !== 'unless-stopped') throw new Error('Project pod restart policy does not match the durable environment policy');
-  if (![projectWorkloadCgroupParent(), legacyProjectWorkloadCgroupParent(), 'vps-sandbox-workloads.slice'].includes(pod.CgroupParent)) {
+  if (![projectWorkloadCgroupParent(), 'vps.slice', legacyProjectWorkloadCgroupParent()].includes(pod.CgroupParent)) {
     throw new Error('Project pod cgroup parent is not an approved managed workload boundary');
   }
   if (!Array.isArray(pod.Containers)) throw new Error('Project pod inspection is missing its workload container inventory');
@@ -263,8 +263,8 @@ export function validateProjectPodRemovalInspection(value, repositoryId) {
   if (pod.RestartPolicy !== 'unless-stopped') throw new Error('Project pod restart policy does not match the durable environment policy');
   // Legacy pods may only pass this removal-only validator so the supported
   // deprovision path can remove them. Normal inspection/start validation stays
-  // pinned to the current systemd-managed vps.slice parent and never accepts legacy parents.
-  if (![projectWorkloadCgroupParent(), legacyProjectWorkloadCgroupParent(), 'vps-sandbox-workloads.slice'].includes(pod.CgroupParent)) {
+  // pinned to the current systemd-managed workload slice and never accepts legacy parents.
+  if (![projectWorkloadCgroupParent(), 'vps.slice', legacyProjectWorkloadCgroupParent()].includes(pod.CgroupParent)) {
     throw new Error('Project pod cgroup parent is not an approved managed workload boundary');
   }
   if (!Array.isArray(pod.Containers)) throw new Error('Project pod inspection is missing its workload container inventory');
