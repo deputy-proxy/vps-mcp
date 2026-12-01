@@ -58,10 +58,12 @@ function validateResources(resources) {
   assert(resources.diskMiB >= 128 && resources.diskMiB <= 102400, 'Dependency disk reservation is outside the supported range');
 }
 
-export function projectDependencyWorkloadId(environmentId, dependency) {
+export function projectDependencyWorkloadId(environmentId, dependency, profileVersion = 2) {
   assert(UUID.test(environmentId), 'Invalid project environment identity');
   assert(Object.hasOwn(DEPENDENCIES, dependency), 'Unsupported project dependency');
-  const hash = createHash('sha256').update(`${environmentId}:${dependency}`).digest('hex');
+  assert(Number.isInteger(profileVersion) && profileVersion >= 1 && profileVersion <= 1000, 'Invalid project dependency profile version');
+  const identity = profileVersion >= 3 ? `${environmentId}:${dependency}:v${profileVersion}` : `${environmentId}:${dependency}`;
+  const hash = createHash('sha256').update(identity).digest('hex');
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
