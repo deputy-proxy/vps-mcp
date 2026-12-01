@@ -340,9 +340,19 @@ it("allows a bounded resource-plan retry after capacity admission fails", async 
 });
 
 it("enforces terminal deprovisioning and rejects invalid lifecycle transitions", async () => {
-  await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
-  await updateProjectEnvironment({ repositoryId: state.repository.id, desiredState: "deprovisioned", observedState: "deprovisioned" });
-  await expect(updateProjectEnvironment({ repositoryId: state.repository.id, desiredState: "running" })).rejects.toThrow("Invalid project environment state transition");
+  const previousRepository = state.repository;
+  state.repository = {
+    id: "acme-terminal-deprovision-abcdef123456",
+    fullName: "acme/terminal-deprovision",
+    status: "cloned",
+    persistentEnvironmentPaths: [],
+  };
+  try {
+    await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
+    await updateProjectEnvironment({ repositoryId: state.repository.id, desiredState: "deprovisioned", observedState: "deprovisioned" });
+    await expect(updateProjectEnvironment({ repositoryId: state.repository.id, desiredState: "running" }))
+      .rejects.toThrow("Invalid project environment state transition");
+  } finally { state.repository = previousRepository; }
 });
 
 it("prepares only the canonical project release and declared writable mount directories", async () => {
