@@ -18,6 +18,8 @@ describe('privileged broker provisioning safeguards', () => {
     expect(service).toContain('EnvironmentFile=/etc/vps-mcp/admin-broker.env');
     expect(installer).toContain('ADMIN_GROUP_MEMBERS');
     expect(installer).toContain('systemctl restart vps-mcp.service');
+    expect(installer).toContain('systemctl restart vps-mcp-admin-broker.service');
+    expect(installer).toContain('systemctl is-active --quiet vps-mcp-admin-broker.service');
   });
 
   it('does not silently clear the emergency-disable marker during installation', async () => {
