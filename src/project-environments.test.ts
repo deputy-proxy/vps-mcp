@@ -58,6 +58,7 @@ function dependencyRuntimeMocks() {
     startProjectDependencyWorkload: vi.fn(async (id: string) => ({ workloadId: id, status: "running", health: { status: "healthy" as const, checkedAt: new Date().toISOString(), checks: ["dependency"] } })),
     inspectProjectDependencyWorkload: vi.fn(async (id: string) => ({ workloadId: id, health: { status: "healthy" as const, checkedAt: new Date().toISOString(), checks: ["dependency"] } })),
     stopProjectDependencyWorkload: vi.fn(async (id: string) => ({ workloadId: id, status: "stopped" })),
+    removeProjectServiceWorkload: vi.fn(async (input: { workloadId: string; repositoryId: string; releaseId: string; sharedMysqlEnabled: boolean }) => ({ workload: { id: input.workloadId, status: "removed" }, removed: true })),
     removeProjectDependencyWorkload: vi.fn(async (input: { workloadId: string }) => ({ workloadId: input.workloadId, status: "removed" })),
     cleanupProjectEnvironmentWorkloads: vi.fn(async () => ({ cleaned: true })),
   };
