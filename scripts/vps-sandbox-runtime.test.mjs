@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, projectServiceCgroupTarget, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceRecoveryFailureRecord, projectServiceMountLayout, isLegacyProjectServiceMountLayout, isLegacyProjectRuntimeEnvMountContract, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, hasExactlyOneCanonicalProjectServiceMountSource, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity, sharedProjectDatabaseRecordPath, safeError } from './vps-sandbox-runtime.mjs';
+import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, projectServiceCgroupTarget, parseHostProcessCgroupPath, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceRecoveryFailureRecord, projectServiceMountLayout, isLegacyProjectServiceMountLayout, isLegacyProjectRuntimeEnvMountContract, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, hasExactlyOneCanonicalProjectServiceMountSource, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity, sharedProjectDatabaseRecordPath, safeError } from './vps-sandbox-runtime.mjs';
 import { resourceReservationMatches } from './resource-governance.mjs';
 import { projectPodName } from './project-pod.mjs';
 import { projectDependencyWorkloadId } from './project-dependency.mjs';
@@ -279,6 +279,19 @@ describe('dashboard runtime metric parsers', () => {
     ].join(String.fromCharCode(10));
     expect(parseNetworkNamespaceCounters(sample)).toEqual({ rxBytes: 2000, txBytes: 4000 });
     expect(parseNetworkNamespaceCounters('bad')).toBeNull();
+  });
+});
+
+describe('host process cgroup path parsing', () => {
+  it('extracts the unified cgroup v2 path from procfs', () => {
+    expect(parseHostProcessCgroupPath('2:cpu,cpuacct:/legacy\n0::/user.slice/user-995.slice/example.scope/container\n'))
+      .toBe('/user.slice/user-995.slice/example.scope/container');
+  });
+
+  it('rejects missing, duplicate and traversal cgroup paths', () => {
+    expect(parseHostProcessCgroupPath('2:cpu:/legacy\n')).toBeNull();
+    expect(parseHostProcessCgroupPath('0::/safe\n0::/other\n')).toBeNull();
+    expect(parseHostProcessCgroupPath('0::/user.slice/../etc\n')).toBeNull();
   });
 });
 

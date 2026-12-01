@@ -3249,6 +3249,15 @@ export function validateProjectServiceCgroupV2Limits(values, resources) {
     'Project-service cgroup pids.max is missing, unbounded or exceeds its reservation');
   return { memoryMax: memory.toString(), cpuMax: cpu.join(' '), pidsMax: pids.toString() };
 }
+export function parseHostProcessCgroupPath(contents) {
+  if (typeof contents !== 'string' || contents.length > 64 * 1024) return null;
+  const matches = contents.split(/\r?\n/).filter((line) => line.startsWith('0::'));
+  if (matches.length !== 1) return null;
+  const value = matches[0].slice(3);
+  if (!value.startsWith('/') || value.split('/').includes('..') || value.includes('\0')) return null;
+  return value;
+}
+
 export function projectServiceCgroupTarget(cgroupRoot, cgroupPath, hasContainerSubgroup = false) {
   assert(typeof cgroupRoot === 'string' && path.isAbsolute(cgroupRoot), 'Cgroup root must be an absolute path');
   assert(typeof cgroupPath === 'string' && cgroupPath.length > 0 && !cgroupPath.split('/').includes('..'), 'Podman did not report a safe project-service cgroup path');
@@ -3259,7 +3268,13 @@ export function projectServiceCgroupTarget(cgroupRoot, cgroupPath, hasContainerS
 }
 
 async function verifyProjectServiceCgroupV2Limits(runtimeId, resources) {
-  const cgroupPath = (await runPodman(['inspect', '--format', '{{.State.CgroupPath}}', runtimeId])).stdout.trim();
+  let cgroupPath = (await runPodman(['inspect', '--format', '{{.State.CgroupPath}}', runtimeId])).stdout.trim();
+  if (!cgroupPath) {
+    const pidText = (await runPodman(['inspect', '--format', '{{.State.Pid}}', runtimeId])).stdout.trim();
+    assert(/^[1-9]\d{0,9}$/.test(pidText), 'Podman did not report a safe project-service process ID for cgroup verification');
+    const processCgroups = await fs.readFile('/proc/' + pidText + '/cgroup', 'utf8');
+    cgroupPath = parseHostProcessCgroupPath(processCgroups) ?? '';
+  }
   const cgroupRoot = '/sys/fs/cgroup';
   const scopeTarget = projectServiceCgroupTarget(cgroupRoot, cgroupPath);
   const containerTarget = projectServiceCgroupTarget(cgroupRoot, cgroupPath, true);
