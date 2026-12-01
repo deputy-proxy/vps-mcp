@@ -98,6 +98,40 @@ describe('project service mountpoint plan', () => {
   });
 });
 
+describe('project-service bind mount target preparation', () => {
+  it('creates required child mountpoints in the read-only release and writable storage sources', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'vps-project-mount-targets-'));
+    const release = path.join(root, 'release');
+    const storage = path.join(root, 'storage');
+    await fs.mkdir(release);
+    await fs.mkdir(storage);
+    const targets = ensureProjectServiceMountTargets(release, storage);
+    expect(targets).toEqual({
+      releaseStorage: path.join(release, 'storage'),
+      releaseCache: path.join(release, 'bootstrap', 'cache'),
+      storageLogs: path.join(storage, 'logs'),
+    });
+    for (const directory of Object.values(targets)) {
+      const stat = await fs.lstat(directory);
+      expect(stat.isDirectory()).toBe(true);
+      expect(stat.isSymbolicLink()).toBe(false);
+    }
+  });
+
+  it('rejects symlinked mountpoint parents instead of following them outside the release', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'vps-project-mount-targets-'));
+    const release = path.join(root, 'release');
+    const storage = path.join(root, 'storage');
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(release);
+    await fs.mkdir(storage);
+    await fs.mkdir(outside);
+    await fs.symlink(outside, path.join(release, 'bootstrap'));
+    expect(() => ensureProjectServiceMountTargets(release, storage)).toThrow('canonical directory owned by its project source');
+    await expect(fs.readdir(outside)).resolves.toEqual([]);
+  });
+});
+
 describe('canonical project-service mount source resolution', () => {
   it('derives only the release and project-owned data mount paths from stable identities', async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'vps-project-mounts-'));
