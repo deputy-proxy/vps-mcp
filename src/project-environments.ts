@@ -562,7 +562,7 @@ export async function provisionProjectEnvironment(repositoryId: string, runtime:
         if (!dependency.imageDigest) throw new Error(`Project dependency '${dependency.name}' has no approved immutable image digest`);
         await runtime.pullImage(dependency.imageDigest);
         const dependencyResult = await runtime.createProjectDependencyWorkload({
-          workloadId: dependencyWorkloadId(environment.id, dependency.name, environment.profileVersion), environmentId: environment.id,
+          workloadId: dependencyWorkloadId(environment.id, dependency.name, environment.profileVersion), environmentId: environment.id, profileVersion: environment.profileVersion,
           repositoryId, dependency: dependency.name, image: dependency.imageDigest,
           resources: dependency.resources, reservationResources: environment.resources,
           restartPolicy: dependency.restartPolicy ?? "no",
