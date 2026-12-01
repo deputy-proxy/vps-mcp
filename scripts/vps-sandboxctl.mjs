@@ -8,7 +8,7 @@ const ACCEPTANCE = '/usr/local/libexec/vps-mcp/rootless-runtime-acceptance.mjs';
 const PODMAN = '/usr/bin/podman';
 const NODE = '/usr/bin/node';
 const BASH = '/usr/bin/bash';
-const ALPINE_IMAGE = 'docker.io/library/alpine:3.21';
+const ALPINE_IMAGE = 'docker.io/library/alpine@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63';
 const OPERATIONS = new Set(['preflight', 'info', 'smoke', 'acceptance']);
 const PROTECTED_HOST_PATHS = ['/etc/vps-mcp', '/opt/vps-mcp', '/srv/vps-mcp', '/root'];
 

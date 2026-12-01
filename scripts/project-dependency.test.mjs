@@ -92,7 +92,8 @@ describe('project dependency runtime contract', () => {
   });
 
   it('pins approved MySQL 8 and Redis 8 images and builds Redis as ephemeral authenticated cache', () => {
-    expect(APPROVED_PROJECT_SERVICE_IMAGES).toEqual(['ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:5e7c277cf4a448506945319c6a460b4fcfcb02d91d435e01551376688f4142b6496']);
+    expect(APPROVED_PROJECT_SERVICE_IMAGES).toEqual(['ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:4eff11ef8eec66dca99e4b3eb9b643918f646bc018926ca540d1898bbd12428b']);
+    expect(APPROVED_PROJECT_SERVICE_IMAGES.every((image) => /@sha256:[a-f0-9]{64}$/.test(image))).toBe(true);
     expect(PROJECT_DEPENDENCY_ACCEPTANCE_PROFILE.profileVersion).toBe(3);
     expect(APPROVED_PROJECT_DEPENDENCY_IMAGES).toEqual([
       'dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1',

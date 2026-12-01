@@ -58,12 +58,15 @@ describe("managedTaskWorkspaceIdentity", () => {
       .toEqual({ repositoryId: "repo-123", worktreeId: "134e5321-b4d7-4d4f-be92-ce56a984adaa" });
     expect(managedTaskWorkspaceIdentity("/srv/vps-mcp-workspaces/repo-123/134e5321-b4d7-4d4f-be92-ce56a984adaa/README.md"))
       .toEqual({ repositoryId: "repo-123", worktreeId: "134e5321-b4d7-4d4f-be92-ce56a984adaa" });
+    expect(managedTaskWorkspaceIdentity("/var/lib/vps-mcp-development/task-workspaces/worktrees/repo-123/134e5321-b4d7-4d4f-be92-ce56a984adaa/src/index.ts"))
+      .toEqual({ repositoryId: "repo-123", worktreeId: "134e5321-b4d7-4d4f-be92-ce56a984adaa" });
   });
 
   it("does not classify arbitrary allowed-root files or workspace roots as task worktrees", async () => {
     const { managedTaskWorkspaceIdentity } = await import("./paths.js");
     expect(managedTaskWorkspaceIdentity("/var/lib/vps-mcp/task-workspaces/worktrees/repo-123/README.md")).toBeNull();
     expect(managedTaskWorkspaceIdentity("/var/lib/vps-mcp/task-workspaces/worktrees/repo-123/134e5321-b4d7-4d4f-be92-ce56a984adaa")).toBeNull();
+    expect(managedTaskWorkspaceIdentity("/var/lib/vps-mcp-development/task-workspaces/worktrees/repo-123/README.md")).toBeNull();
     expect(managedTaskWorkspaceIdentity("/etc/hosts")).toBeNull();
   });
 });

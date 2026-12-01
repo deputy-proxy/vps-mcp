@@ -109,12 +109,13 @@ it("keeps the original shared infrastructure acceptance profile immutable and ad
   const v3 = getServiceProfile("project-dependency-acceptance", 3);
   expect(v3).toMatchObject({
     version: 3, readiness: "deployable",
-    runtime: { imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:5e7c277cf4a448506945319c6a460b4bfcfcb02d91d435e01551376688f4142b6496" },
+    runtime: { imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:4eff11ef8eec66dca99e4b3eb9b643918f646bc018926ca540d1898bbd12428b" },
     acceptanceRepositoryIds: [
       "deputy-proxy-vps-mcp-isolation-a-947747feeb",
       "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
     ],
   });
+  expect(() => assertServiceProfileDeployable(v3)).not.toThrow();
   expect(v3.dependencies).toEqual(v2.dependencies);
   expect(serviceProfileReservationResources(v3, ["mysql"])).toEqual({ cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 });
   expect(serviceProfileReservationResources(v3, ["mysql", "redis"])).toEqual({ cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 });

@@ -163,7 +163,7 @@ function safeResources(value = {}) {
 export function expectedTaskWorkspacePath(root, repositoryId, worktreeId) {
   safeRepositoryId(repositoryId);
   safeId(worktreeId);
-  assert(root === '/srv/vps-mcp-workspaces' || root === '/var/lib/vps-mcp/task-workspaces/worktrees', 'Workspace root is not approved');
+  assert(root === '/srv/vps-mcp-workspaces' || root === '/var/lib/vps-mcp/task-workspaces/worktrees' || root === '/var/lib/vps-mcp-development/task-workspaces/worktrees', 'Workspace root is not approved');
   return path.join(root, repositoryId, worktreeId);
 }
 export function parseRuntimeRequest(raw) {
@@ -569,7 +569,7 @@ async function readWorkloadRecords(options = {}) {
         assert(record.worktreeId && record.workspaceMount?.destination === '/workspace', 'Task workload is missing its managed workspace mount');
         assert(['read-only', 'read-write'].includes(record.workspaceMount.access), 'Task workspace access mode is invalid');
         const roots = (process.env.VPS_SANDBOX_ALLOWED_WORKSPACE_ROOTS ?? '').split(',').map((item) => item.trim()).filter(Boolean);
-        const approvedRoots = roots.filter((root) => root === '/srv/vps-mcp-workspaces' || root === '/var/lib/vps-mcp/task-workspaces/worktrees');
+        const approvedRoots = roots.filter((root) => root === '/srv/vps-mcp-workspaces' || root === '/var/lib/vps-mcp/task-workspaces/worktrees' || root === '/var/lib/vps-mcp-development/task-workspaces/worktrees');
         assert(approvedRoots.length === roots.length && approvedRoots.length > 0, 'Task workspace roots are not configured or approved');
         const expected = approvedRoots.map((root) => expectedTaskWorkspacePath(root, record.repositoryId, record.worktreeId));
         assert(expected.includes(path.resolve(record.workspaceMount.path)), 'Task workload workspace path does not match its registered identity');
@@ -1250,7 +1250,7 @@ async function listWorkspaceWriteLeases() {
 }
 
 async function beginWorkspaceWrite(request) {
-  const workspacePaths = ['/var/lib/vps-mcp/task-workspaces/worktrees', '/srv/vps-mcp-workspaces'];
+  const workspacePaths = ['/var/lib/vps-mcp/task-workspaces/worktrees', '/var/lib/vps-mcp-development/task-workspaces/worktrees', '/srv/vps-mcp-workspaces'];
   let workspacePath;
   for (const root of workspacePaths) {
     const candidate = expectedTaskWorkspacePath(root, request.repositoryId, request.worktreeId);

@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-const roots=['/var/lib/vps-mcp/task-workspaces/worktrees','/srv/vps-mcp-workspaces'];
+const roots=['/var/lib/vps-mcp/task-workspaces/worktrees','/var/lib/vps-mcp-development/task-workspaces/worktrees','/srv/vps-mcp-workspaces'];
 const mapFile='/etc/vps-sandbox/project-quotas.json';
 const stagingRoot='/var/lib/vps-sandbox-mounts';
 const sharedMysqlRoot='/var/lib/vps-sandbox/shared-services/mysql';
