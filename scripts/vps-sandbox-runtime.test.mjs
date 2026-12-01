@@ -243,6 +243,18 @@ describe('project-service recovery failure quarantine', () => {
   });
 });
 
+describe('unknown project-service workload removal', () => {
+  it('only removes an unknown workload after proving its container identity is absent', async () => {
+    const source = await fs.readFile(new URL('./vps-sandbox-runtime.mjs', import.meta.url), 'utf8');
+    const remove = source.slice(source.indexOf('async function removeProjectServiceWorkload'), source.indexOf('async function mutate'));
+    expect(remove).toContain("if (record.status === 'unknown')");
+    expect(remove).toContain('projectServiceMissingWorkloadReconciliationAllowed(record, runtimeId, containers, namedContainerExists)');
+    expect(remove).toContain("status: 'removed', runtimeId: null");
+    expect(remove).toContain('await releaseProjectServiceMounts(removed)');
+    expect(remove).toContain('persistentProjectDataPreserved: true');
+  });
+});
+
 describe('explicit project-service missing-record reconciliation', () => {
   const record = { id: '134e5321-b4d7-4d4f-be92-ce56a984adaa', workloadType: 'project-service', status: 'unknown' };
   it('allows reconciliation only for an unknown project service with no runtime identity or matching container', () => {

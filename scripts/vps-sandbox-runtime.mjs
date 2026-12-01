@@ -3492,6 +3492,28 @@ async function removeProjectServiceWorkload(request) {
   }
   assert(record.workloadType === 'project-service' && record.repositoryId === repositoryId && record.releaseId === releaseId,
     'Project-service removal identity does not match its persisted workload record');
+  if (record.status === 'unknown') {
+    const runtimeId = await resolveRuntimeId(record);
+    let namedContainerExists = false;
+    try {
+      await runPodman(['inspect', '--format', '{{.Id}}', 'vps-wl-' + workloadId]);
+      namedContainerExists = true;
+    } catch (error) {
+      if (!isContainerNotFound(error)) throw new Error('SANDBOX_RUNTIME_UNAVAILABLE: unable to verify the unknown project-service container identity');
+    }
+    const containers = await listManagedContainers();
+    assert(projectServiceMissingWorkloadReconciliationAllowed(record, runtimeId, containers, namedContainerExists),
+      'SANDBOX_RUNTIME_UNAVAILABLE: unknown project-service workload is not safe to remove; record retained for operator review');
+    const removedAt = new Date().toISOString();
+    const removed = { ...record, status: 'removed', runtimeId: null, removedAt, updatedAt: removedAt };
+    await writeRecord(removed);
+    const podRemoval = await removeProjectPodIfEmpty(repositoryId);
+    await releaseProjectServiceMounts(removed);
+    await appendAudit('project-service.missing-workload-removed', {
+      workloadId, repositoryId, releaseId, podRemoved: podRemoval.removed, persistentProjectDataPreserved: true,
+    });
+    return { workload: removed, removed: true, notFound: true };
+  }
   await writeRecord({ ...record, desiredState: 'stopped', updatedAt: new Date().toISOString() });
   const result = await mutate({ operation: 'container.remove', workloadId, expectedWorkloadType: 'project-service' }, (current) => runPodman(['rm', '--force', current.runtimeId], 30_000));
   const podRemoval = await removeProjectPodIfEmpty(repositoryId);
