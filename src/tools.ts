@@ -15,7 +15,7 @@ import { validateTaskBranchCreation } from "./branch-policy.js";
 import { createSandboxRuntimeAdapter, formatSandboxRuntimeError } from "./sandbox-runtime.js";
 import { createTaskWorkspace, listTaskWorkspaces, inspectTaskWorkspace, getTaskWorkspaceStatus, getTaskWorkspaceDiff, retainTaskWorkspace, resumeTaskWorkspace, removeTaskWorkspace, pruneTaskWorkspaces } from "./task-workspaces.js";
 import { inspectManagedStorage } from "./storage-metrics.js";
-import { deprovisionProjectEnvironment, retireProjectEnvironment, backupProjectEnvironment, restoreProjectEnvironmentBackup, inspectProjectEnvironmentRuntime, inspectProjectEnvironment, listProjectEnvironments, provisionProjectEnvironment, registerProjectEnvironment, setProjectEnvironmentRelease, startProjectEnvironment, stopProjectEnvironment, updateProjectEnvironment } from "./project-environments.js";
+import { deprovisionProjectEnvironment, replaceProjectEnvironmentWorkloads, retireProjectEnvironment, backupProjectEnvironment, restoreProjectEnvironmentBackup, inspectProjectEnvironmentRuntime, inspectProjectEnvironment, listProjectEnvironments, provisionProjectEnvironment, registerProjectEnvironment, setProjectEnvironmentRelease, startProjectEnvironment, stopProjectEnvironment, updateProjectEnvironment } from "./project-environments.js";
 import { registerProjectEnvironmentWithReservation } from "./project-environment-admission.js";
 import { listServiceProfiles, promoteServiceProfile } from "./service-profiles.js";
 import { resolveAllowedPath, managedTaskWorkspaceIdentity } from "./paths.js";
@@ -634,6 +634,13 @@ export function createMcpServer(): McpServer {
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: { repositoryId: z.string().min(2).max(200), backupId: z.string().uuid(), confirm: z.boolean() },
   }, async ({ repositoryId, backupId, confirm }) => guarded(() => safelySandbox(() => restoreProjectEnvironmentBackup(repositoryId, backupId, sandboxRuntime, confirm))));
+
+  server.registerTool("project-environment.replace-workloads", {
+    title: "Replace project runtime workloads",
+    description: "Remove the stopped application runtime and project-scoped optional dependencies while preserving the shared MySQL database grant, project releases and data, and the repository resource reservation. Use before an explicit idle profile-version upgrade and reprovision. Does not retire or revoke shared MySQL.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: { repositoryId: z.string().min(2).max(200) },
+  }, async ({ repositoryId }) => guarded(() => safelySandbox(() => replaceProjectEnvironmentWorkloads(repositoryId, sandboxRuntime))));
 
   server.registerTool("project-environment.deprovision", {
     title: "Deprovision persistent project service",
