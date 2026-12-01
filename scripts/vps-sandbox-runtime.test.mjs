@@ -90,8 +90,13 @@ describe('project-service container mount contract', () => {
   it('accepts the writable parent bind while preserving ACL-enforced release immutability', () => {
     expect(validateProjectServiceContainerMounts(inspected, mounts)).toEqual({ verified: true, count: 5 });
   });
+  it('rejects a read-only parent bind because OCI cannot prepare nested writable mountpoints', () => {
+    const unsafe = { Mounts: inspected.Mounts.map((mount) => mount.Destination === '/app' ? { ...mount, RW: false } : mount) };
+    expect(() => validateProjectServiceContainerMounts(unsafe, mounts)).toThrow('read/write contract');
+  });
+
   it('recognizes only the exact stopped-container legacy runtime environment mount layout', () => {
-    const legacy = { Mounts: inspected.Mounts.map((mount) => mount.Destination === '/tmp/vps-mcp-runtime.env' ? { ...mount, Destination: '/app/.env' } : mount) };
+    const legacy = { Mounts: inspected.Mounts.map((mount) => mount.Destination === '/app' ? { ...mount, RW: false } : mount.Destination === '/tmp/vps-mcp-runtime.env' ? { ...mount, Destination: '/app/.env' } : mount) };
     expect(isLegacyProjectRuntimeEnvMountContract(legacy, mounts)).toBe(true);
     expect(isLegacyProjectRuntimeEnvMountContract({ Mounts: [...legacy.Mounts, { Type: 'bind', Source: '/etc/shadow', Destination: '/run/shadow', RW: false, Options: ['nosuid', 'nodev', 'rbind'] }] }, mounts)).toBe(false);
     expect(isLegacyProjectRuntimeEnvMountContract({ Mounts: legacy.Mounts.map((mount) => mount.Destination === '/app/.env' ? { ...mount, RW: true, Options: ['nosuid', 'nodev', 'rbind'] } : mount) }, mounts)).toBe(false);
