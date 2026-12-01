@@ -115,8 +115,11 @@ chmod 0600 "$BROKER_ENV_FILE"
 systemctl daemon-reload
 systemctl restart vps-mcp.service
 systemctl enable --now vps-mcp-admin-broker.socket
+# Reload the already-running socket-activated process so it uses the new binary and environment.
+systemctl restart vps-mcp-admin-broker.service
 systemctl is-active --quiet vps-mcp.service
 systemctl is-active --quiet vps-mcp-admin-broker.socket
+systemctl is-active --quiet vps-mcp-admin-broker.service
 
 printf 'Installed root-owned VPS MCP admin broker.\n'
 printf 'Allowed MCP client ID: %s\n' "$CLIENT_ID_VALUE"
