@@ -661,7 +661,6 @@ export async function replaceProjectEnvironmentWorkloads(repositoryId: string, r
           }),
         });
       }
-      await runtime.cleanupProjectEnvironmentWorkloads(repositoryId);
       await updateEnvironmentRecord({
         repositoryId, desiredState: "stopped", observedState: "stopped",
         workloadIds: [], workloadReleaseId: null, lastError: null, reconciled: true,
