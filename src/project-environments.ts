@@ -500,7 +500,7 @@ export async function provisionProjectEnvironment(repositoryId: string, runtime:
     if (environment.workloadIds.length > 0 && environment.workloadReleaseId !== releaseId) {
       throw new Error("A project-service workload is already bound to a different release; deprovision it before provisioning another release");
     }
-    const workloadId = environment.workloadIds[0] ?? randomUUID();
+    const workloadId = environment.workloadIds[0] ?? (environment.profileId === "project-dependency-acceptance" && environment.profileVersion >= 3 ? randomUUID() : environment.id);
     if (environment.desiredState === "running" && environment.workloadIds.length === 0) {
       throw new Error("Provision the project service before requesting its running state");
     }
