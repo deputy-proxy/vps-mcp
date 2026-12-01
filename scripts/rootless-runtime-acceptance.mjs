@@ -13,7 +13,7 @@ import {
 const PODMAN = '/usr/bin/podman';
 const IMAGE = 'docker.io/library/alpine@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63';
 const CGROUP_PARENT = process.env.VPS_SANDBOXCTL_CGROUP ?? '';
-const EXPECTED_CGROUP_PARENT = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp`;
+const EXPECTED_CGROUP_PARENT = 'vps.slice';
 const checks = [];
 const add = (id, ok, detail) => {
   checks.push({ id, status: ok ? 'pass' : 'fail', detail });
@@ -24,7 +24,7 @@ const skip = (id, detail) => {
   console.log(`SKIP  ${id}: ${detail}`);
 };
 function run(args, options = {}) {
-  return execFileSync(PODMAN, ['--cgroup-manager=cgroupfs', ...args], {
+  return execFileSync(PODMAN, ['--cgroup-manager=systemd', ...args], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, ...options,
   }).trim();
 }
@@ -33,7 +33,7 @@ function inspect(name) {
 }
 function inspectPod(name) { return JSON.parse(run(['pod', 'inspect', name]))[0]; }
 function runInput(args, input) {
-  return execFileSync(PODMAN, ['--cgroup-manager=cgroupfs', ...args], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], timeout: 120_000 }).trim();
+  return execFileSync(PODMAN, ['--cgroup-manager=systemd', ...args], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], timeout: 120_000 }).trim();
 }
 function runInputResult(args, input) {
   try { return { exitCode: 0, stdout: runInput(args, input), stderr: '' }; }
@@ -318,7 +318,7 @@ function main() {
   }
 
   if (CGROUP_PARENT !== EXPECTED_CGROUP_PARENT) {
-    console.error('Acceptance suite requires the fixed delegated cgroupfs workload parent.');
+    console.error('Acceptance suite requires the fixed systemd-managed vps.slice workload parent.');
     process.exit(77);
   }
 
