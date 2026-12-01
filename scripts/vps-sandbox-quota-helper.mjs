@@ -392,6 +392,30 @@ function reconcileProjectRuntimeAclTree(directory,keepUid){
  const acl=run('/usr/bin/getfacl',['-cp',directory]);
  for(const uid of projectRuntimeStaleUidAclEntries(acl,range,keepUid))revokeMappedUidAclTree(directory,uid);
 }
+export function ensureProjectServiceMountTargets(release,storage){
+ const releaseStat=fs.lstatSync(release);
+ if(!releaseStat.isDirectory()||releaseStat.isSymbolicLink()||fs.realpathSync(release)!==release)throw Error('Project release must be a canonical real directory');
+ const storageStat=fs.lstatSync(storage);
+ if(!storageStat.isDirectory()||storageStat.isSymbolicLink()||fs.realpathSync(storage)!==storage)throw Error('Project storage must be a canonical real directory');
+ const ensureDirectory=(base,relative,owner)=>{
+  let current=base;
+  for(const segment of relative.split('/')){
+   current=path.join(current,segment);
+   try{fs.mkdirSync(current,{mode:0o755});fs.chownSync(current,owner.uid,owner.gid);}
+   catch(error){if(error.code!=='EEXIST')throw error;}
+   const stat=fs.lstatSync(current);
+   if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(current)!==current
+     ||stat.uid!==owner.uid||stat.gid!==owner.gid)throw Error('Project-service mountpoint must be a canonical directory owned by its project source');
+  }
+  return current;
+ };
+ return {
+  releaseStorage:ensureDirectory(release,'storage',releaseStat),
+  releaseCache:ensureDirectory(release,'bootstrap/cache',releaseStat),
+  storageLogs:ensureDirectory(storage,'logs',storageStat),
+ };
+}
+
 function grantProjectRuntimeAccess(repositoryId,releaseId){
  const plan=projectRuntimeAclPlan(repositoryId,releaseId);
  const runtimeUid=projectRuntimeHostUidFromSystem();
@@ -538,6 +562,7 @@ export function stageProjectServiceMounts(repositoryId,workloadId,releaseId,shar
  if(!repoRe.test(repositoryId)||!uuidRe.test(workloadId))throw Error('Invalid project staging identity');
  const sources=resolveProjectServicePaths(repositoryId,releaseId);
  assertProjectEnvironmentOwnership(sources,repositoryId);
+ ensureProjectServiceMountTargets(sources.release,sources.storage);
  ensureProjectRuntimeEnvSymlink(sources.release);
  ensureProjectServiceMountpoints(sources.release,sources.storage);
  ensureProjectServiceMountpointDirectories(sources,repositoryId);
