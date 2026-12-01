@@ -81,13 +81,13 @@ describe('project-service container mount contract', () => {
   const root = '/var/lib/vps-sandbox-mounts/projects/repo/workload';
   const mounts = { release: `${root}/release`, storage: `${root}/storage`, cache: `${root}/cache`, logs: `${root}/logs`, runtimeConfig: `${root}/runtime-config`, runtimeEnv: `${root}/runtime-config/runtime.env` };
   const inspected = { Mounts: [
-    { Type: 'bind', Source: mounts.release, Destination: '/app', RW: false, Options: ['nosuid', 'nodev', 'rbind'] },
+    { Type: 'bind', Source: mounts.release, Destination: '/app', RW: true, Options: ['nosuid', 'nodev', 'rbind'] },
     { Type: 'bind', Source: mounts.storage, Destination: '/app/storage', RW: true, Options: ['nosuid', 'nodev', 'rbind'] },
     { Type: 'bind', Source: mounts.cache, Destination: '/app/bootstrap/cache', RW: true, Options: ['nosuid', 'nodev', 'rbind'] },
     { Type: 'bind', Source: mounts.logs, Destination: '/app/storage/logs', RW: true, Options: ['nosuid', 'nodev', 'rbind'] },
     { Type: 'bind', Source: mounts.runtimeEnv, Destination: '/tmp/vps-mcp-runtime.env', RW: false, Options: ['nosuid', 'nodev', 'rbind'] },
   ] };
-  it('accepts only the canonical read-only release and runtime config plus writable data mounts', () => {
+  it('accepts the writable parent bind while preserving ACL-enforced release immutability', () => {
     expect(validateProjectServiceContainerMounts(inspected, mounts)).toEqual({ verified: true, count: 5 });
   });
   it('recognizes only the exact stopped-container legacy runtime environment mount layout', () => {
@@ -764,7 +764,7 @@ describe('rootless workload lifecycle isolation', () => {
     expect(args).toContain('io.cr8or.vps-mcp.release=234e5321-b4d7-4d4f-be92-ce56a984adaa');
     expect(args).toContain('--user');
     expect(args).toContain('10001:10001');
-    expect(args).toContain('type=bind,src=' + base + '/release,dst=/app,ro,nosuid,nodev');
+    expect(args).toContain('type=bind,src=' + base + '/release,dst=/app,rw,nosuid,nodev');
     expect(args).toContain('type=bind,src=' + base + '/storage,dst=/app/storage,rw,nosuid,nodev');
     expect(args).toContain('type=bind,src=' + base + '/cache,dst=/app/bootstrap/cache,rw,nosuid,nodev');
     expect(args).toContain('type=bind,src=' + base + '/logs,dst=/app/storage/logs,rw,nosuid,nodev');
