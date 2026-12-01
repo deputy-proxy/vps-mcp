@@ -298,11 +298,20 @@ it("migrates pre-dependency schema-v1 environments without inventing dependency 
 });
 
 it("validates repository identity, profile and bounded resource requests", async () => {
-  await expect(registerProjectEnvironment({ repositoryId: "../escape", profileId: "laravel-php", profileVersion: 1 })).rejects.toThrow("Invalid repository ID");
-  await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "../unsafe" })).rejects.toThrow("Invalid project environment profile ID");
-  await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "unknown-profile" })).rejects.toThrow("Unknown project environment profile");
-  await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 1, resources: { cpuMilli: 5000 } })).rejects.toThrow("cpuMilli must be between");
-  await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 1, resources: { cpuMilli: 900, memoryMiB: 2048, pids: 320, diskMiB: 21504 } })).rejects.toThrow("cannot be lower than the aggregate profile requirement");
+  const previousRepository = state.repository;
+  state.repository = {
+    id: "acme-validation-contract-abcdef123456",
+    fullName: "acme/validation-contract",
+    status: "cloned",
+    persistentEnvironmentPaths: [],
+  };
+  try {
+    await expect(registerProjectEnvironment({ repositoryId: "../escape", profileId: "laravel-php", profileVersion: 1 })).rejects.toThrow("Invalid repository ID");
+    await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "../unsafe" })).rejects.toThrow("Invalid project environment profile ID");
+    await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "unknown-profile" })).rejects.toThrow("Unknown project environment profile");
+    await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 1, resources: { cpuMilli: 5000 } })).rejects.toThrow("cpuMilli must be between");
+    await expect(registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php", profileVersion: 1, resources: { cpuMilli: 900, memoryMiB: 2048, pids: 320, diskMiB: 21504 } })).rejects.toThrow("cannot be lower than the aggregate profile requirement");
+  } finally { state.repository = previousRepository; }
 });
 
 it("persists lifecycle observations and health without changing the source branch", async () => {
