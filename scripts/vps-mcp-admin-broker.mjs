@@ -12,8 +12,11 @@ export const MAX_COMMAND_BYTES = 20_000;
 export const MAX_OUTPUT_BYTES = 1_048_576;
 export const MAX_TIMEOUT_MS = 900_000;
 export const APPROVAL_TTL_MS = 5 * 60_000;
+export const MAX_TASK_GRANT_TTL_MS = 24 * 60 * 60_000;
+export const MAX_TASK_COMMANDS = 64;
 const MAX_AUDIT_OUTPUT_BYTES = 64 * 1024;
 const approvals = new Map();
+const taskAuthorizations = new Map();
 let commandInProgress = false;
 
 function bounded(value, max) {
@@ -27,6 +30,36 @@ export function validateRequest(value) {
   if (value.action === 'status') {
     if (Object.keys(value).length !== 1) throw new Error('Unexpected status request properties');
     return { action: 'status' };
+  }
+  if (value.action === 'authorize-task') {
+    if (Object.keys(value).sort().join(',') !== 'action,commands,environment,requester,scope,taskId,ttlSeconds') throw new Error('Task authorization request has unexpected or missing properties');
+    const requester = validateRequester(value.requester);
+    if (typeof value.taskId !== 'string' || !/^[A-Za-z0-9._:/-]{1,128}$/.test(value.taskId)) throw new Error('Invalid task ID');
+    if (typeof value.scope !== 'string' || value.scope.trim().length < 1 || value.scope.length > 1000) throw new Error('Task scope must contain 1 to 1000 characters');
+    if (typeof value.environment !== 'string' || !['development', 'production'].includes(value.environment)) throw new Error('Environment must be development or production');
+    if (!Number.isInteger(value.ttlSeconds) || value.ttlSeconds < 60 || value.ttlSeconds * 1000 > MAX_TASK_GRANT_TTL_MS) throw new Error('ttlSeconds must be between 60 and 86400');
+    if (!Array.isArray(value.commands) || value.commands.length < 1 || value.commands.length > MAX_TASK_COMMANDS) throw new Error(`Command manifest must contain 1 to ${MAX_TASK_COMMANDS} entries`);
+    const commands = value.commands.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join(',') !== 'command,cwd,maxExecutions,maxOutputBytes,timeoutMs') throw new Error('Each command manifest entry must contain exactly command, cwd, timeoutMs, maxOutputBytes and maxExecutions');
+      if (typeof item.command !== 'string' || !item.command.trim() || Buffer.byteLength(item.command, 'utf8') > MAX_COMMAND_BYTES) throw new Error('Manifest command must contain 1 to 20000 UTF-8 bytes');
+      if (typeof item.cwd !== 'string' || !path.isAbsolute(item.cwd) || item.cwd.length > 4096) throw new Error('Manifest working directory must be absolute');
+      if (!Number.isInteger(item.timeoutMs) || item.timeoutMs < 1 || item.timeoutMs > MAX_TIMEOUT_MS) throw new Error('Manifest timeoutMs is out of range');
+      if (!Number.isInteger(item.maxOutputBytes) || item.maxOutputBytes < 1 || item.maxOutputBytes > MAX_OUTPUT_BYTES) throw new Error('Manifest maxOutputBytes is out of range');
+      if (!Number.isInteger(item.maxExecutions) || item.maxExecutions < 1 || item.maxExecutions > 100) throw new Error('Manifest maxExecutions must be between 1 and 100');
+      return { command: item.command, cwd: item.cwd, timeoutMs: item.timeoutMs, maxOutputBytes: item.maxOutputBytes, maxExecutions: item.maxExecutions };
+    });
+    return { action: 'authorize-task', taskId: value.taskId, scope: value.scope, environment: value.environment, ttlSeconds: value.ttlSeconds, commands, requester };
+  }
+  if (value.action === 'execute-task') {
+    if (Object.keys(value).sort().join(',') !== 'action,authorizationToken,commandIndex,requester') throw new Error('Task execution request has unexpected or missing properties');
+    if (typeof value.authorizationToken !== 'string' || !/^[a-f0-9]{64}$/.test(value.authorizationToken)) throw new Error('Invalid task authorization token');
+    if (!Number.isInteger(value.commandIndex) || value.commandIndex < 0 || value.commandIndex >= MAX_TASK_COMMANDS) throw new Error('Invalid command index');
+    return { action: 'execute-task', authorizationToken: value.authorizationToken, commandIndex: value.commandIndex, requester: validateRequester(value.requester) };
+  }
+  if (value.action === 'revoke-task') {
+    if (Object.keys(value).sort().join(',') !== 'action,authorizationToken,requester') throw new Error('Task revocation request has unexpected or missing properties');
+    if (typeof value.authorizationToken !== 'string' || !/^[a-f0-9]{64}$/.test(value.authorizationToken)) throw new Error('Invalid task authorization token');
+    return { action: 'revoke-task', authorizationToken: value.authorizationToken, requester: validateRequester(value.requester) };
   }
   if (value.action === 'prepare') {
     if (Object.keys(value).sort().join(',') !== 'action,command,cwd,maxOutputBytes,requester,timeoutMs') throw new Error('Prepare request has unexpected or missing properties');
@@ -79,9 +112,65 @@ export async function handleRequest(raw, dependencies = {}) {
   const writeAudit = dependencies.audit ?? audit;
   const now = dependencies.now ?? Date.now;
   if (request.action === 'status') {
-    return { enabled: !(await disabled()), broker: 'vps-mcp-admin-broker', approvalTtlSeconds: APPROVAL_TTL_MS / 1000, maxTimeoutMs: MAX_TIMEOUT_MS, maxOutputBytes: MAX_OUTPUT_BYTES };
+    return { enabled: !(await disabled()), broker: 'vps-mcp-admin-broker', approvalTtlSeconds: APPROVAL_TTL_MS / 1000, maxTimeoutMs: MAX_TIMEOUT_MS, maxOutputBytes: MAX_OUTPUT_BYTES, taskAuthorization: true, environment: process.env.VPS_MCP_ENVIRONMENT ?? null };
   }
   if (await disabled()) throw new Error('Privileged execution is emergency-disabled');
+  if (request.action === 'authorize-task') {
+    const brokerEnvironment = process.env.VPS_MCP_ENVIRONMENT;
+    if (!brokerEnvironment || request.environment !== brokerEnvironment) throw new Error(`Task authorization environment mismatch; this broker is configured for ${brokerEnvironment ?? 'unconfigured'}`);
+    for (const [token, grant] of taskAuthorizations) if (now() > grant.expiresAt) taskAuthorizations.delete(token);
+    if (taskAuthorizations.size >= 1024) throw new Error('Too many active task authorizations; revoke or wait for an existing grant to expire');
+    const commands = [];
+    for (const item of request.commands) {
+      const cwd = await realpath(item.cwd);
+      const cwdStat = await stat(cwd);
+      if (!cwdStat.isDirectory()) throw new Error('Manifest working directory is not a directory');
+      commands.push({ ...item, cwd, executions: 0 });
+    }
+    const authorizationToken = randomBytes(32).toString('hex');
+    const expiresAt = now() + request.ttlSeconds * 1000;
+    taskAuthorizations.set(authorizationToken, { taskId: request.taskId, scope: request.scope, environment: request.environment, requester: request.requester, commands, expiresAt });
+    try { await writeAudit({ event: 'task_authorization_granted', taskId: request.taskId, scope: request.scope, environment: request.environment, requester: request.requester, commandCount: commands.length, manifestSha256: createHash('sha256').update(JSON.stringify(commands.map(({ command, cwd, timeoutMs, maxOutputBytes, maxExecutions }) => ({ command, cwd, timeoutMs, maxOutputBytes, maxExecutions })))).digest('hex'), expiresAt: new Date(expiresAt).toISOString() }); }
+    catch (error) { taskAuthorizations.delete(authorizationToken); throw error; }
+    return { authorized: true, authorizationToken, taskId: request.taskId, scope: request.scope, environment: request.environment, commands: commands.map(({ command, cwd, timeoutMs, maxOutputBytes, maxExecutions }) => ({ command, cwd, timeoutMs, maxOutputBytes, maxExecutions })), expiresAt: new Date(expiresAt).toISOString(), requiresExplicitUserApproval: true };
+  }
+  if (request.action === 'execute-task') {
+    const grant = taskAuthorizations.get(request.authorizationToken);
+    if (!grant) throw new Error('Task authorization is unknown, expired, revoked or already consumed');
+    if (grant.requester.clientId !== request.requester.clientId || grant.requester.subject !== request.requester.subject) throw new Error('Task authorization belongs to a different authenticated identity');
+    if (now() > grant.expiresAt) { taskAuthorizations.delete(request.authorizationToken); throw new Error('Task authorization has expired'); }
+    if (grant.environment !== process.env.VPS_MCP_ENVIRONMENT) throw new Error('Task authorization environment no longer matches this broker');
+    const command = grant.commands[request.commandIndex];
+    if (!command) throw new Error('Command index is not present in the approved task manifest');
+    if (command.executions >= command.maxExecutions) throw new Error('Approved manifest command execution limit has been reached');
+    if (commandInProgress) throw new Error('Another privileged command is already running');
+    command.executions += 1;
+    commandInProgress = true;
+    const startedAt = Date.now();
+    try {
+      if (await disabled()) throw new Error('Privileged execution was disabled before command execution');
+      await writeAudit({ event: 'task_command_started', taskId: grant.taskId, scope: grant.scope, environment: grant.environment, commandIndex: request.commandIndex, requester: grant.requester, uid: process.getuid?.() ?? 0, command: bounded(command.command, MAX_COMMAND_BYTES), cwd: command.cwd });
+      const result = await (dependencies.runCommand ?? runCommand)(command);
+      const durationMs = Date.now() - startedAt;
+      let auditRecorded = true; let auditError;
+      try { await writeAudit({ event: 'task_command_executed', taskId: grant.taskId, scope: grant.scope, environment: grant.environment, commandIndex: request.commandIndex, requester: grant.requester, uid: process.getuid?.() ?? 0, command: bounded(command.command, MAX_COMMAND_BYTES), cwd: command.cwd, durationMs, exitCode: result.exitCode, timedOut: result.timedOut, truncated: result.truncated, stdout: bounded(result.stdout, MAX_AUDIT_OUTPUT_BYTES), stderr: bounded(result.stderr, MAX_AUDIT_OUTPUT_BYTES) }); }
+      catch (error) { auditRecorded = false; auditError = bounded(error.message, 4096); }
+      if (grant.commands.every((item) => item.executions >= item.maxExecutions)) taskAuthorizations.delete(request.authorizationToken);
+      return { ...result, taskId: grant.taskId, commandIndex: request.commandIndex, durationMs, auditRecorded, ...(auditError ? { auditError } : {}) };
+    } catch (error) {
+      command.executions -= 1;
+      await writeAudit({ event: 'task_command_failed', taskId: grant.taskId, commandIndex: request.commandIndex, requester: grant.requester, error: bounded(error.message, 4096) }).catch(() => {});
+      throw error;
+    } finally { commandInProgress = false; }
+  }
+  if (request.action === 'revoke-task') {
+    const grant = taskAuthorizations.get(request.authorizationToken);
+    if (!grant) return { revoked: false, reason: 'unknown-or-expired' };
+    if (grant.requester.clientId !== request.requester.clientId || grant.requester.subject !== request.requester.subject) throw new Error('Task authorization belongs to a different authenticated identity');
+    taskAuthorizations.delete(request.authorizationToken);
+    await writeAudit({ event: 'task_authorization_revoked', taskId: grant.taskId, requester: grant.requester });
+    return { revoked: true, taskId: grant.taskId };
+  }
   if (request.action === 'prepare') {
     const cwd = await realpath(request.cwd);
     const cwdStat = await stat(cwd);

@@ -7,7 +7,7 @@ import { config } from "./config.js";
 import { hasRequiredScopes, isAdminClientAllowed, resolveAdminClientId } from "./security.js";
 import { VERSION } from "./version.js";
 import { executeCommand } from "./executions.js";
-import { executeApprovedAdminCommand, getAdminStatus, prepareAdminCommand } from "./admin.js";
+import { authorizeAdminTask, executeAdminTaskCommand, executeApprovedAdminCommand, getAdminStatus, prepareAdminCommand, revokeAdminTask } from "./admin.js";
 import { listDirectory, readFile, writeFile } from "./filesystem.js";
 import { isRuntimeOperation, runRuntimeOperation } from "./runtime.js";
 import { applyRepositoryBranchPolicy, fetchRepository, inspectRepository, listRepositories, registerRepository, removeRepository, updateRepository, validateRepository } from "./repositories.js";
@@ -89,7 +89,7 @@ export function createMcpServer(): McpServer {
   };
   const server = new McpServer(
     { name: "vps-mcp", version: VERSION },
-    { instructions: "Authenticated VPS administration and development execution. Filesystem tool paths and ordinary terminal working directories are restricted to configured allowed roots. The terminal tool runs as the unprivileged service account. Separate root-equivalent administration is available only through the socket-activated admin broker and its prepare, explicit user approval, and single-use execute flow." },
+    { instructions: "Authenticated VPS administration and development execution. Filesystem tool paths and ordinary terminal working directories are restricted to configured allowed roots. The terminal tool runs as the unprivileged service account. Root-equivalent administration is available only through the socket-activated broker. It supports explicit one-task grants bound to the authenticated identity, host environment, exact command manifest, expiry and execution limits; legacy exact-command approvals remain available." },
   );
 
   server.registerTool("system.health", {
@@ -159,6 +159,48 @@ export function createMcpServer(): McpServer {
     authMode: config.authMode,
     authorization: config.authMode === "oauth" ? "Exact client ID and subject allowlists" : "Explicit shared bearer-token allowlist",
   }))));
+
+  server.registerTool("admin.task.authorize", {
+    title: "Authorize a bounded administrative task",
+    description: "Create a time-limited root task grant bound to this authenticated identity and this broker's configured environment. The exact command manifest, task scope, expiry and per-command execution limits are shown in the result. Calling this tool is the explicit user approval step; never call it without the user's approval of the complete manifest. Commands not listed cannot run under the grant. Grants are revoked on broker restart and can be explicitly revoked.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      taskId: z.string().min(1).max(128),
+      scope: z.string().min(1).max(1000),
+      environment: z.enum(["development", "production"]),
+      ttlSeconds: z.number().int().min(60).max(86400),
+      commands: z.array(z.object({
+        command: z.string().min(1).max(20000),
+        cwd: z.string().min(1).max(4096),
+        timeoutMs: z.number().int().positive().max(900000),
+        maxOutputBytes: z.number().int().positive().max(1048576),
+        maxExecutions: z.number().int().min(1).max(100),
+      }).strict()).min(1).max(64),
+    },
+  }, async ({ taskId, scope, environment, ttlSeconds, commands }, extra) => guarded(() => safely(async () => {
+    assertAdminCallerAllowed(extra);
+    return await authorizeAdminTask({ taskId, scope, environment, ttlSeconds, commands, requester: { clientId: adminCallerClientId(extra)!, ...(adminCallerSubject(extra) ? { subject: adminCallerSubject(extra)! } : {}) } });
+  })));
+
+  server.registerTool("admin.task.execute", {
+    title: "Execute a command in an authorized task",
+    description: "Execute only the indexed command from a previously user-approved task manifest. No command text, arguments, working directory or limits can be changed at execution time.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    inputSchema: { authorizationToken: z.string().regex(/^[a-f0-9]{64}$/), commandIndex: z.number().int().min(0).max(63) },
+  }, async ({ authorizationToken, commandIndex }, extra) => guarded(() => safely(async () => {
+    assertAdminCallerAllowed(extra);
+    return await executeAdminTaskCommand(authorizationToken, commandIndex, { clientId: adminCallerClientId(extra)!, ...(adminCallerSubject(extra) ? { subject: adminCallerSubject(extra)! } : {}) });
+  })));
+
+  server.registerTool("admin.task.revoke", {
+    title: "Revoke an authorized task",
+    description: "Immediately revoke a task grant belonging to the current authenticated identity.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: { authorizationToken: z.string().regex(/^[a-f0-9]{64}$/) },
+  }, async ({ authorizationToken }, extra) => guarded(() => safely(async () => {
+    assertAdminCallerAllowed(extra);
+    return await revokeAdminTask(authorizationToken, { clientId: adminCallerClientId(extra)!, ...(adminCallerSubject(extra) ? { subject: adminCallerSubject(extra)! } : {}) });
+  })));
 
   server.registerTool("admin.command.prepare", {
     title: "Prepare privileged command",

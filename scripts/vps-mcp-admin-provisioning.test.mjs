@@ -13,6 +13,9 @@ describe('privileged broker provisioning safeguards', () => {
     expect(service).toContain('User=root');
     expect(service).not.toContain('ProtectSystem=');
     expect(installer).toContain('usermod -a -G vps-mcp-admin vps-mcp');
+    expect(installer).toContain('--environment development|production');
+    expect(installer).toContain('echo \"VPS_MCP_ENVIRONMENT=$ENVIRONMENT\"');
+    expect(service).toContain('EnvironmentFile=/etc/vps-mcp/admin-broker.env');
     expect(installer).toContain('ADMIN_GROUP_MEMBERS');
     expect(installer).toContain('systemctl restart vps-mcp.service');
   });
@@ -34,5 +37,6 @@ describe('privileged broker provisioning safeguards', () => {
     const uninstall = await read('./uninstall-vps-mcp-admin.sh');
     expect(uninstall).not.toContain('rm -f /var/log/vps-mcp/admin-execution.jsonl');
     expect(uninstall).toContain('MCP_ADMIN_ALLOWED_SUBJECTS');
+    expect(uninstall).toContain('/etc/vps-mcp/admin-broker.env');
   });
 });
