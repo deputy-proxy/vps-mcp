@@ -82,19 +82,28 @@ afterAll(async () => {
 });
 
 it("registers a development-only environment with canonical isolated paths and durable permissions", async () => {
-  const result = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
-  expect(result.created).toBe(true);
-  expect(result.environment).toMatchObject({
-    repositoryId: state.repository.id, repositoryFullName: "acme/demo", sourceBranch: "development", profileVersion: 5,
-    desiredState: "provisioned", observedState: "provisioned", activeReleaseId: null,
-    resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 },
-  });
-  expect(result.environment.databasePath).toBe(path.join(state.dataDir, "project-environments", state.repository.id, "database"));
-  expect(state.repository.persistentEnvironmentPaths).toContain(result.environment.rootPath);
-  const stat = await fs.stat(path.join(state.dataDir, "project-environments", "registry.json"));
-  expect(stat.mode & 0o777).toBe(0o600);
-  expect((await listProjectEnvironments()).count).toBe(1);
-  expect((await inspectProjectEnvironment(state.repository.id)).environment.id).toBe(result.environment.id);
+  const previousRepository = state.repository;
+  state.repository = {
+    id: "acme-development-registration-abcdef123456",
+    fullName: "acme/development-registration",
+    status: "cloned",
+    persistentEnvironmentPaths: [],
+  };
+  try {
+    const result = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
+    expect(result.created).toBe(true);
+    expect(result.environment).toMatchObject({
+      repositoryId: state.repository.id, repositoryFullName: "acme/development-registration", sourceBranch: "development", profileVersion: 5,
+      desiredState: "provisioned", observedState: "provisioned", activeReleaseId: null,
+      resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 },
+    });
+    expect(result.environment.databasePath).toBe(path.join(state.dataDir, "project-environments", state.repository.id, "database"));
+    expect(state.repository.persistentEnvironmentPaths).toContain(result.environment.rootPath);
+    const stat = await fs.stat(path.join(state.dataDir, "project-environments", "registry.json"));
+    expect(stat.mode & 0o777).toBe(0o600);
+    expect((await listProjectEnvironments()).count).toBe(1);
+    expect((await inspectProjectEnvironment(state.repository.id)).environment.id).toBe(result.environment.id);
+  } finally { state.repository = previousRepository; }
 });
 
 it("restricts the PHP-FPM acceptance profile to the dedicated disposable repository", async () => {
