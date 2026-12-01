@@ -43,7 +43,7 @@ export const APPROVED_PROJECT_DEPENDENCY_IMAGES = Object.freeze([
 ]);
 export const DEPENDENCIES = Object.freeze({
   mysql: { target: '/var/lib/mysql', secretFiles: ['mysql-root-password', 'mysql-root.cnf'], hostSecretFiles: ['initialize.sql'], command: ['mysqld'], port: 3306 },
-  redis: { target: '/data', secretFiles: ['redis-users.acl', 'redis.conf'], hostSecretFiles: ['redis-app-password'], command: ['redis-server', '/run/secrets/redis.conf'], port: 6379 },
+  redis: { target: '/data', secretFiles: ['redis-users.acl'], hostSecretFiles: ['redis-app-password'], command: ['redis-server'], port: 6379 },
 });
 export const PROJECT_DEPENDENCY_RESOURCES = Object.freeze({
   redis: Object.freeze({ cpuMilli: 200, memoryMiB: 256, pids: 64, diskMiB: 1024 }),
