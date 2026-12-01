@@ -884,9 +884,10 @@ describe('multi-root project-service mount verification', () => {
 
 
 describe('Redis dependency startup authentication', () => {
-  it('loads the project ACL from the mounted secret before accepting authenticated health', async () => {
+  it('creates the project ACL over stdin before accepting authenticated health', async () => {
     const source = await fs.readFile(new URL('./vps-sandbox-runtime.mjs', import.meta.url), 'utf8');
-    expect(source).toContain("const result = await runPodmanWithInput(['exec', '-i', runtimeId, 'redis-cli'], `ACL LOAD\\n`");
+    expect(source).toContain("ACL SETUSER default off");
+    expect(source).toContain("ACL SETUSER app reset on >");
     expect(source).toContain("await configureRedisAcl(record, runtimeId); await runAuthenticatedRedisCommand(record, runtimeId, 'PING', 'PONG')");
     expect(source).toContain("AUTH app ${password}");
   });
