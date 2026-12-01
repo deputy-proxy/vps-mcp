@@ -72,7 +72,7 @@ it("keeps the PHP-FPM acceptance profile restricted to its original disposable r
 
 it("exposes a shared MySQL acceptance profile with optional per-project Redis, restricted to the two disposable repositories", () => {
   const result = listServiceProfiles({ includeDefinitionOnly: false });
-  expect(result.count).toBe(2);
+  expect(result.count).toBe(3);
   const profile = result.profiles.find((item) => item.id === "project-dependency-acceptance");
   expect(profile).toMatchObject({
     id: "project-dependency-acceptance", version: 2, readiness: "deployable",
