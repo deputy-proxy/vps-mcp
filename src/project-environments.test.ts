@@ -825,44 +825,6 @@ it("retires an environment without reacquiring its held repository lock", async 
 });
 
 
-function dependencyRuntimeMocks() {
-  return {
-    prepareProjectDependencySecrets: vi.fn().mockResolvedValue({ ok: true }),
-    prepareSharedMysqlProject: vi.fn().mockResolvedValue({ database: { database: 'project_test', username: 'project_test', status: 'ready' }, service: { status: 'running' } }),
-    inspectSharedMysqlService: vi.fn().mockResolvedValue({ workload: { status: 'running' } }),
-    inspectSharedMysqlProjectDatabase: vi.fn().mockResolvedValue({ database: { status: 'ready' } }),
-    revokeSharedMysqlProjectDatabase: vi.fn().mockResolvedValue({ database: { status: 'revoked' } }),
-    retireSharedMysqlProjectDatabase: vi.fn().mockResolvedValue({ database: { status: 'retired' } }),
-    releaseProjectResources: vi.fn().mockResolvedValue({ released: true }),
-    ensureSharedMysqlService: vi.fn().mockResolvedValue({ workload: { status: 'running' } }),
-    stopSharedMysqlService: vi.fn().mockResolvedValue({ stopped: true }),
-    createProjectDependencyWorkload: vi.fn(async (input: { workloadId: string }) => ({ workload: { id: input.workloadId, status: "created" } })),
-    startProjectDependencyWorkload: vi.fn(async (id: string) => ({ workloadId: id, status: "running", health: { status: "healthy" as const, checkedAt: new Date().toISOString(), checks: ["dependency"] } })),
-    inspectProjectDependencyWorkload: vi.fn(async (id: string) => ({ workloadId: id, health: { status: "healthy" as const, checkedAt: new Date().toISOString(), checks: ["dependency"] } })),
-    stopProjectDependencyWorkload: vi.fn(async (id: string) => ({ workloadId: id, status: "stopped" })),
-    removeProjectServiceWorkload: vi.fn(async (input: { workloadId: string; repositoryId: string; releaseId: string; sharedMysqlEnabled: boolean }) => ({ workload: { id: input.workloadId, status: "removed" }, removed: true })),
-    removeProjectDependencyWorkload: vi.fn(async (input: { workloadId: string }) => ({ workloadId: input.workloadId, status: "removed" })),
-    cleanupProjectEnvironmentWorkloads: vi.fn(async () => ({ cleaned: true })),
-  };
-}
-
-const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "vps-mcp-project-environments-"));
-state.dataDir = path.join(temporaryDirectory, "data");
-const previousProjectEnvironmentRoot = process.env.VPS_SANDBOX_PROJECT_ENV_ROOT;
-const previousProjectEnvironmentRootsJson = process.env.VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON;
-delete process.env.VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON;
-process.env.VPS_SANDBOX_PROJECT_ENV_ROOT = path.join(state.dataDir, "project-environments");
-const { backupProjectEnvironment, restoreProjectEnvironmentBackup, deprovisionProjectEnvironment, inspectProjectEnvironment, inspectProjectEnvironmentRuntime, listProjectEnvironments, prepareProjectEnvironmentMountAccess, provisionProjectEnvironment, registerProjectEnvironment, replaceProjectEnvironmentWorkloads, retireProjectEnvironment, setProjectEnvironmentRelease, startProjectEnvironment, stopProjectEnvironment, updateProjectEnvironment } = await import("./project-environments.js");
-
-beforeAll(async () => { await fs.mkdir(state.dataDir, { recursive: true }); });
-afterAll(async () => {
-  await fs.rm(temporaryDirectory, { recursive: true, force: true });
-  if (previousProjectEnvironmentRoot === undefined) delete process.env.VPS_SANDBOX_PROJECT_ENV_ROOT;
-  else process.env.VPS_SANDBOX_PROJECT_ENV_ROOT = previousProjectEnvironmentRoot;
-  if (previousProjectEnvironmentRootsJson === undefined) delete process.env.VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON;
-  else process.env.VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON = previousProjectEnvironmentRootsJson;
-});
-
 it("registers a development-only environment with canonical isolated paths and durable permissions", async () => {
   const result = await registerProjectEnvironment({ repositoryId: state.repository.id, profileId: "laravel-php" });
   expect(result.created).toBe(true);
