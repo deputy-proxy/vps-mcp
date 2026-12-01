@@ -479,8 +479,9 @@ export async function updateProjectEnvironment(input: {
   return withRepositoryLock(input.repositoryId, async () => updateEnvironmentRecord(input));
 }
 
-function dependencyWorkloadId(environmentId: string, dependency: "mysql" | "redis"): string {
-  const hash = createHash("sha256").update(`${environmentId}:${dependency}`).digest("hex");
+function dependencyWorkloadId(environmentId: string, dependency: "mysql" | "redis", profileVersion = 2): string {
+  const identity = profileVersion >= 3 ? `${environmentId}:${dependency}:v${profileVersion}` : `${environmentId}:${dependency}`;
+  const hash = createHash("sha256").update(identity).digest("hex");
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
@@ -499,7 +500,7 @@ export async function provisionProjectEnvironment(repositoryId: string, runtime:
     if (environment.workloadIds.length > 0 && environment.workloadReleaseId !== releaseId) {
       throw new Error("A project-service workload is already bound to a different release; deprovision it before provisioning another release");
     }
-    const workloadId = environment.id;
+    const workloadId = environment.workloadIds[0] ?? randomUUID();
     if (environment.desiredState === "running" && environment.workloadIds.length === 0) {
       throw new Error("Provision the project service before requesting its running state");
     }
@@ -539,7 +540,7 @@ export async function provisionProjectEnvironment(repositoryId: string, runtime:
           name: dependency.name,
           ...(dependency.scope === "shared"
             ? { serviceId: "shared-mysql-v1" }
-            : { workloadId: dependencyWorkloadId(environment.id, dependency.name) }),
+            : { workloadId: dependencyWorkloadId(environment.id, dependency.name, environment.profileVersion) }),
           image: dependency.imageDigest!,
           resources: dependency.resources,
           scope: dependency.scope!,
@@ -561,7 +562,7 @@ export async function provisionProjectEnvironment(repositoryId: string, runtime:
         if (!dependency.imageDigest) throw new Error(`Project dependency '${dependency.name}' has no approved immutable image digest`);
         await runtime.pullImage(dependency.imageDigest);
         const dependencyResult = await runtime.createProjectDependencyWorkload({
-          workloadId: dependencyWorkloadId(environment.id, dependency.name), environmentId: environment.id,
+          workloadId: dependencyWorkloadId(environment.id, dependency.name, environment.profileVersion), environmentId: environment.id,
           repositoryId, dependency: dependency.name, image: dependency.imageDigest,
           resources: dependency.resources, reservationResources: environment.resources,
           restartPolicy: dependency.restartPolicy ?? "no",
@@ -618,7 +619,7 @@ export async function stopProjectEnvironment(repositoryId: string, runtime: Sand
       for (const dependency of ["redis", "mysql"] as const) {
         const definition = profile.dependencies.find((item) => item.name === dependency);
         if (!environment.enabledDependencies.includes(dependency) || !definition?.imageDigest || definition.scope === "shared") continue;
-        dependencies.push({ dependency, result: await runtime.stopProjectDependencyWorkload(dependencyWorkloadId(environment.id, dependency)) });
+        dependencies.push({ dependency, result: await runtime.stopProjectDependencyWorkload(dependencyWorkloadId(environment.id, dependency, environment.profileVersion)) });
       }
       await updateEnvironmentRecord({ repositoryId, observedState: "stopped", reconciled: true });
       return { environment: (await inspectProjectEnvironment(repositoryId)).environment, result, dependencies };
