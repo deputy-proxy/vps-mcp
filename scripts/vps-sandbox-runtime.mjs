@@ -51,8 +51,8 @@ async function createProjectDependencyWorkload(request) {
   const reservationResources = safeResources(request.reservationResources);
   const restartPolicy = safeRestartPolicy(request.restartPolicy);
   assert(restartPolicy === 'no', 'Project dependencies must use restart=no so ordered recovery controls startup');
-  assert(projectDependencyWorkloadId(environmentId, dependency) === id, 'Project dependency workload identity does not match its environment');
   const parent = await readRecord(environmentId);
+  assert(projectDependencyWorkloadId(environmentId, dependency, parent.profileVersion ?? 2) === id, 'Project dependency workload identity does not match its environment and profile version');
   validateProjectDependencyDeclaration(parent, { repositoryId, environmentId, dependency, image, resources, reservationResources });
   assert(request.podName === projectPodName(repositoryId), 'Project dependency must join its repository-private pod');
   const reservation = (await readReservations()).find((item) => item.repositoryId === repositoryId && item.status !== 'released');
@@ -366,7 +366,7 @@ async function createProjectEnvironmentBackup(request) {
     && (app.dependencies ?? []).every((item) => isValidProjectServiceDependency(item, request.environmentId, true)), 'Project backup application dependency set does not match its environment');
   assert(app.projectMounts?.storage, 'Project backup requires the canonical application storage mount');
   await verifyProjectServiceMounts(app.projectMounts, request.repositoryId, app.id, app.releaseId);
-  const mysqlId = projectDependencyWorkloadId(request.environmentId, 'mysql');
+  const mysqlId = projectDependencyWorkloadId(request.environmentId, 'mysql', app.profileVersion);
   const sharedMysql = app.dependencies?.find((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id);
   let mysql = null;
   let mysqlRuntimeId;
@@ -398,7 +398,7 @@ async function createProjectEnvironmentBackup(request) {
   const appWasRunning = await inspectContainerState(appRuntimeId) === 'running';
   if (appWasRunning && !mysqlWasRunning) throw new Error('Cannot back up a running application while its MySQL service is stopped');
   if (request.enabledDependencies.includes('redis')) {
-    const redisId = projectDependencyWorkloadId(request.environmentId, 'redis');
+    const redisId = projectDependencyWorkloadId(request.environmentId, 'redis', app.profileVersion);
     const redis = await readRecord(redisId);
     assert(redis.workloadType === 'project-dependency' && redis.repositoryId === request.repositoryId && redis.environmentId === request.environmentId && redis.dependency === 'redis', 'Project backup Redis dependency identity does not match its environment');
     const redisRuntimeId = redis.runtimeId ?? await resolveRuntimeId(redis);
@@ -882,7 +882,7 @@ async function startProjectServiceWorkload(workloadId) {
       const integrity = await verifySharedMySqlProjectDatabase(record.repositoryId, record.environmentId, shared.workload.runtimeId, database);
       dependencyResults.push({ dependency: dependencyName, result: { serviceId: SHARED_MYSQL_SERVICE.id, status: shared.workload.status, database: database.database, integrity } });
     } else {
-      assert(dependency.workloadId === projectDependencyWorkloadId(record.environmentId, dependencyName),
+      assert(dependency.workloadId === projectDependencyWorkloadId(record.environmentId, dependencyName, record.profileVersion ?? 2),
         'Project-service dependency identity does not match its registered environment');
       const dependencyRecord = await readRecord(dependency.workloadId);
       assert(dependencyRecord.workloadType === 'project-dependency' && dependencyRecord.repositoryId === record.repositoryId
