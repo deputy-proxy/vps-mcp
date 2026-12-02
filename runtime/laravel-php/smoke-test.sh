@@ -23,7 +23,7 @@ if ! output="$(docker run --rm \
     composer --version --no-ansi
     node --version
     npm --version
-    node -p "require(\"/usr/local/lib/node_modules/npm/node_modules/tar/package.json\").version"
+    node -p "require(process.argv[1]).version" /usr/local/lib/node_modules/npm/node_modules/tar/package.json
     php-fpm -t
   ' 2>&1)"; then
   printf '%s\\n' 'Runtime contract command failed:' >&2
