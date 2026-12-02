@@ -133,7 +133,8 @@ describe("Streamable HTTP endpoint", () => {
       result: { tools: Array<{ name: string; description?: string; annotations?: Record<string, unknown>; inputSchema?: Record<string, unknown> }> };
     };
     const tools = new Map(message.result.tools.map((tool) => [tool.name, tool]));
-    expect(tools.size).toBe(75);
+    expect(tools.size).toBe(76);
+    expect(tools.get("admin.shell.execute")?.description).toContain("root");
 
     for (const name of [
       "system.health",
