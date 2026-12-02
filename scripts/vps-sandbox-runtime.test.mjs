@@ -25,10 +25,14 @@ describe('Podman subprocess environment', () => {
     expect(buildPodmanEnvironment({}).TMPDIR).toBe('/var/tmp');
   });
 
-  it('launches every Podman operation inside the vps-sandbox user manager scope', () => {
+  it('launches Podman as a transient user-manager service inside the delegated workload slice', () => {
     expect(buildPodmanInvocation(['exec', 'container-id', 'mysqladmin', 'ping'])).toEqual({
       command: '/usr/bin/systemd-run',
-      args: ['--user', '--scope', '--quiet', '--', '/usr/bin/podman', '--cgroup-manager=systemd', 'exec', 'container-id', 'mysqladmin', 'ping'],
+      args: [
+        '--user', '--quiet', '--wait', '--pipe', '--collect',
+        '--service-type=exec', '--property=Slice=vps-sandbox-workloads.slice',
+        '--', '/usr/bin/podman', '--cgroup-manager=systemd', 'exec', 'container-id', 'mysqladmin', 'ping',
+      ],
     });
   });
 
