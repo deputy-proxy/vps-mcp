@@ -51,7 +51,7 @@ describe('unrestricted administrative shell', () => {
 
   it('executes a root command directly without a prepare token or manifest', async () => {
     const result = await handleRequest(JSON.stringify(shell()), { isDisabled: enabled, audit, runCommand });
-    expect(result).toMatchObject({ exitCode: 0, stdout: 'uid=0(root)\\n', auditRecorded: true });
+    expect(result).toMatchObject({ exitCode: 0, stdout: 'uid=0(root)\n', auditRecorded: true });
     expect(runCommand).toHaveBeenCalledWith({ command: 'id', cwd: '/', timeoutMs: 900_000, maxOutputBytes: 1_048_576 });
     expect(audit).toHaveBeenNthCalledWith(1, expect.objectContaining({ event: 'unrestricted_shell_started', requester: { clientId: 'test-client', subject: 'test-user' } }));
     expect(audit).toHaveBeenNthCalledWith(2, expect.objectContaining({ event: 'unrestricted_shell_executed', exitCode: 0 }));
