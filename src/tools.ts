@@ -89,7 +89,7 @@ export function createMcpServer(): McpServer {
   };
   const server = new McpServer(
     { name: "vps-mcp", version: VERSION },
-    { instructions: "Authenticated VPS administration and development execution. Filesystem tool paths and ordinary terminal working directories are restricted to configured allowed roots. The terminal tool runs as the unprivileged service account. Root-equivalent administration is available only through the socket-activated broker. For bounded multi-command privileged work, default to one explicit task grant: present the complete command manifest, obtain approval, call admin.task.authorize once, execute only its indexed commands, then revoke the grant. This avoids repeated approvals for each command in the same bounded task. Use legacy admin.command.prepare/admin.command.execute only for isolated one-off privileged commands. Every task grant remains bound to the authenticated identity, host environment, exact manifest, expiry and execution limits." },
+    { instructions: "Authenticated VPS administration and development execution. Filesystem tool paths and ordinary terminal working directories are restricted to configured allowed roots. The terminal tool runs as the unprivileged service account. Root-equivalent administration is available only through the socket-activated broker. For bounded multi-command privileged work, default to one explicit task grant: present the complete manifest of commands, obtain approval, call admin.task.authorize once, execute only its indexed commands, then revoke the grant. This avoids repeated approvals for each command in the same bounded task. Use legacy admin.command.prepare/admin.command.execute only for isolated one-off privileged commands. Every task grant remains bound to the authenticated identity, host environment, exact manifest, expiry and execution limits." },
   );
 
   server.registerTool("system.health", {
@@ -162,7 +162,7 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("admin.task.authorize", {
     title: "Authorize a bounded administrative task",
-    description: "Preferred flow for bounded multi-command privileged tasks. Show the user the complete command manifest and obtain explicit approval before calling this tool once. Execute each approved command by its manifest index with admin.task.execute, then revoke the grant with admin.task.revoke. Do not request a separate approval for every command in the same approved task. The grant is bound to this authenticated identity, the broker's configured environment, exact commands, working directories, expiry and per-command limits. Commands not listed cannot run. Grants are revoked on broker restart and can be explicitly revoked.",
+    description: "Preferred flow for bounded multi-command privileged tasks. Show the user the complete manifest of commands and obtain explicit approval before calling this tool once. Execute each approved command by its manifest index with admin.task.execute, then revoke the grant with admin.task.revoke. Do not request a separate approval for every command in the same approved task. The grant is bound to this authenticated identity, the broker's configured environment, exact commands, working directories, expiry and per-command limits. Commands not listed cannot run. Grants are revoked on broker restart and can be explicitly revoked.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       taskId: z.string().min(1).max(128),
