@@ -225,7 +225,7 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("admin.command.execute", {
     title: "Execute approved privileged command",
-    description: "Legacy one-off execution path. Use only for an isolated privileged command, not as a per-command approval loop for a bounded multi-command task. For task-scoped work, use admin.task.execute with the index from the already approved manifest. Here, execute only after explicit approval of the exact command, working directory and timeout returned by admin.command.prepare. Never infer approval from a general request or token presence. The token is short-lived and single-use.",
+    description: "Legacy one-off execution path. Use only for an isolated privileged command, not as a per-command approval loop for a bounded multi-command task. For task-scoped work, use admin.task.execute with the index from the already approved manifest. Here, execute only after explicit approval of the exact command, working directory and timeout returned by admin.command.prepare. Never infer approval from a general request or token presence. Obtain approval in a separate conversation turn. The token is short-lived and single-use.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     inputSchema: { approvalToken: z.string().regex(/^[a-f0-9]{64}$/), confirm: z.literal(true) },
   }, async ({ approvalToken, confirm }, extra) => guarded(() => safely(async () => {
