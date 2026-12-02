@@ -23,6 +23,7 @@ output="$(docker run --rm \
     composer --version --no-ansi
     node --version
     npm --version
+    node -p "require('/usr/local/lib/node_modules/npm/node_modules/tar/package.json').version"
     php-fpm -t
   ' 2>&1)"
 
@@ -30,6 +31,7 @@ printf '%s\n' "$output"
 grep -Eq '^PHP 8\.4\.' <<<"$output"
 grep -Eq '^Composer version 2\.' <<<"$output"
 grep -Eq '^v22\.' <<<"$output"
+grep -Fxq '8.0.0' <<<"$output"
 
 for extension in bcmath exif gd intl mbstring PDO pdo_mysql 'Zend OPcache' pcntl sockets zip; do
   grep -Fxq "$extension" <<<"$output" || {
