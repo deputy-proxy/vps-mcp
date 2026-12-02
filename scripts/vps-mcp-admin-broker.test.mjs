@@ -5,6 +5,7 @@ const audit = vi.fn(async () => {});
 const runCommand = vi.fn(async () => ({ exitCode: 0, stdout: 'uid=0(root)\n', stderr: '', timedOut: false, truncated: false }));
 const enabled = async () => false;
 const prepare = (overrides = {}) => ({ action: 'prepare', command: 'id', cwd: '/', requester: { clientId: 'test-client', subject: 'test-user' }, timeoutMs: 1000, maxOutputBytes: 4096, ...overrides });
+const taskGrant = (overrides = {}) => ({ action: 'authorize-task', taskId: 'issue-215-acceptance', scope: 'Development VPS test environment only', environment: 'development', ttlSeconds: 3600, commands: [{ command: 'id', cwd: '/', timeoutMs: 1000, maxOutputBytes: 4096, maxExecutions: 1 }], requester: { clientId: 'test-client', subject: 'test-user' }, ...overrides });
 
 beforeEach(() => { audit.mockClear(); runCommand.mockClear(); });
 
@@ -12,12 +13,16 @@ describe('administrative broker request validation', () => {
   it('accepts only exact status, prepare and confirmed execute schemas', () => {
     expect(validateRequest({ action: 'status' })).toEqual({ action: 'status' });
     expect(validateRequest(prepare()).action).toBe('prepare');
+    expect(validateRequest(taskGrant()).action).toBe('authorize-task');
+    expect(validateRequest({ action: 'execute-task', authorizationToken: 'a'.repeat(64), commandIndex: 0, requester: { clientId: 'test-client', subject: 'test-user' } }).action).toBe('execute-task');
     expect(validateRequest({ action: 'execute', approvalToken: 'a'.repeat(64), confirm: true, requester: { clientId: 'test-client', subject: 'test-user' } }).confirm).toBe(true);
   });
   it('rejects missing, extra and unsupported fields', () => {
     expect(() => validateRequest({ action: 'status', command: 'id' })).toThrow('Unexpected');
     expect(() => validateRequest({ ...prepare(), extra: true })).toThrow('unexpected');
     expect(() => validateRequest({ action: 'shell', command: 'id' })).toThrow('Unsupported');
+    expect(() => validateRequest(taskGrant({ commands: [{ command: 'id; rm -rf /', cwd: '/', timeoutMs: 1000, maxOutputBytes: 4096 }] }))).toThrow('exactly');
+    expect(() => validateRequest(taskGrant({ ttlSeconds: 86401 }))).toThrow('ttlSeconds');
     expect(() => validateRequest({ action: 'execute', approvalToken: 'a'.repeat(64), confirm: false, requester: { clientId: 'test-client', subject: 'test-user' } })).toThrow('Explicit confirmation');
   });
   it('rejects invalid requester identity', () => {
@@ -79,6 +84,57 @@ describe('administrative broker approval flow', () => {
   });
 });
 
+
+describe('task-scoped administrative authorization', () => {
+  it('grants only a fixed manifest to the same identity and configured environment', async () => {
+    const previousEnvironment = process.env.VPS_MCP_ENVIRONMENT;
+    process.env.VPS_MCP_ENVIRONMENT = 'development';
+    try {
+      const granted = await handleRequest(JSON.stringify(taskGrant()), { isDisabled: enabled, audit, runCommand });
+      expect(granted).toMatchObject({ authorized: true, taskId: 'issue-215-acceptance', environment: 'development', requiresExplicitUserApproval: true });
+      expect(granted.authorizationToken).toMatch(/^[a-f0-9]{64}$/);
+      await expect(handleRequest(JSON.stringify({ action: 'execute-task', authorizationToken: granted.authorizationToken, commandIndex: 0, requester: { clientId: 'other', subject: 'other' } }), { isDisabled: enabled, audit, runCommand })).rejects.toThrow('different authenticated identity');
+      const executed = await handleRequest(JSON.stringify({ action: 'execute-task', authorizationToken: granted.authorizationToken, commandIndex: 0, requester: { clientId: 'test-client', subject: 'test-user' } }), { isDisabled: enabled, audit, runCommand });
+      expect(executed).toMatchObject({ exitCode: 0, taskId: 'issue-215-acceptance', commandIndex: 0 });
+      await expect(handleRequest(JSON.stringify({ action: 'execute-task', authorizationToken: granted.authorizationToken, commandIndex: 0, requester: { clientId: 'test-client', subject: 'test-user' } }), { isDisabled: enabled, audit, runCommand })).rejects.toThrow('unknown, expired, revoked or already consumed');
+    } finally { if (previousEnvironment === undefined) delete process.env.VPS_MCP_ENVIRONMENT; else process.env.VPS_MCP_ENVIRONMENT = previousEnvironment; }
+  });
+  it('expires task grants and fails closed when emergency-disabled', async () => {
+    const previousEnvironment = process.env.VPS_MCP_ENVIRONMENT;
+    process.env.VPS_MCP_ENVIRONMENT = 'development';
+    try {
+      const start = Date.now();
+      const granted = await handleRequest(JSON.stringify(taskGrant({ ttlSeconds: 60 })), { isDisabled: enabled, audit, runCommand, now: () => start });
+      await expect(handleRequest(JSON.stringify({ action: 'execute-task', authorizationToken: granted.authorizationToken, commandIndex: 0, requester: { clientId: 'test-client', subject: 'test-user' } }), { isDisabled: enabled, audit, runCommand, now: () => start + 60_001 })).rejects.toThrow('expired');
+      const another = await handleRequest(JSON.stringify(taskGrant({ taskId: 'issue-215-disabled' })), { isDisabled: enabled, audit, runCommand });
+      await expect(handleRequest(JSON.stringify({ action: 'execute-task', authorizationToken: another.authorizationToken, commandIndex: 0, requester: { clientId: 'test-client', subject: 'test-user' } }), { isDisabled: async () => true, audit, runCommand })).rejects.toThrow('emergency-disabled');
+      expect(runCommand).not.toHaveBeenCalled();
+    } finally { if (previousEnvironment === undefined) delete process.env.VPS_MCP_ENVIRONMENT; else process.env.VPS_MCP_ENVIRONMENT = previousEnvironment; }
+  });
+
+  it('rejects a grant for another host environment and commands outside the manifest', async () => {
+    const previousEnvironment = process.env.VPS_MCP_ENVIRONMENT;
+    process.env.VPS_MCP_ENVIRONMENT = 'development';
+    try {
+      await expect(handleRequest(JSON.stringify(taskGrant({ environment: 'production' })), { isDisabled: enabled, audit, runCommand })).rejects.toThrow('environment mismatch');
+      const granted = await handleRequest(JSON.stringify(taskGrant()), { isDisabled: enabled, audit, runCommand });
+      await expect(handleRequest(JSON.stringify({ action: 'execute-task', authorizationToken: granted.authorizationToken, commandIndex: 1, requester: { clientId: 'test-client', subject: 'test-user' } }), { isDisabled: enabled, audit, runCommand })).rejects.toThrow('not present');
+      expect(runCommand).not.toHaveBeenCalled();
+    } finally { if (previousEnvironment === undefined) delete process.env.VPS_MCP_ENVIRONMENT; else process.env.VPS_MCP_ENVIRONMENT = previousEnvironment; }
+  });
+  it('enforces per-command execution limits and supports explicit revocation', async () => {
+    const previousEnvironment = process.env.VPS_MCP_ENVIRONMENT;
+    process.env.VPS_MCP_ENVIRONMENT = 'development';
+    try {
+      const granted = await handleRequest(JSON.stringify(taskGrant()), { isDisabled: enabled, audit, runCommand });
+      await handleRequest(JSON.stringify({ action: 'execute-task', authorizationToken: granted.authorizationToken, commandIndex: 0, requester: { clientId: 'test-client', subject: 'test-user' } }), { isDisabled: enabled, audit, runCommand });
+      await expect(handleRequest(JSON.stringify({ action: 'execute-task', authorizationToken: granted.authorizationToken, commandIndex: 0, requester: { clientId: 'test-client', subject: 'test-user' } }), { isDisabled: enabled, audit, runCommand })).rejects.toThrow('unknown, expired, revoked or already consumed');
+      const another = await handleRequest(JSON.stringify(taskGrant({ taskId: 'issue-215-revoke' })), { isDisabled: enabled, audit, runCommand });
+      expect(await handleRequest(JSON.stringify({ action: 'revoke-task', authorizationToken: another.authorizationToken, requester: { clientId: 'test-client', subject: 'test-user' } }), { isDisabled: enabled, audit, runCommand })).toMatchObject({ revoked: true, taskId: 'issue-215-revoke' });
+      await expect(handleRequest(JSON.stringify({ action: 'execute-task', authorizationToken: another.authorizationToken, commandIndex: 0, requester: { clientId: 'test-client', subject: 'test-user' } }), { isDisabled: enabled, audit, runCommand })).rejects.toThrow('unknown, expired, revoked or already consumed');
+    } finally { if (previousEnvironment === undefined) delete process.env.VPS_MCP_ENVIRONMENT; else process.env.VPS_MCP_ENVIRONMENT = previousEnvironment; }
+  });
+});
 
 describe('root command process limits', () => {
   it('captures output and enforces the configured output ceiling', async () => {

@@ -93,16 +93,15 @@ export function validateSandboxRuntimeRequest(request: SandboxRuntimeRequest): v
     || request.operation === 'shared-mysql.project.retire') {
     if (!REPOSITORY_ID.test(request.repositoryId)) throw new Error('Invalid repository ID for shared MySQL project operation');
     if (!UUID.test(request.environmentId)) throw new Error('Invalid environment ID for shared MySQL project operation');
-    if (request.operation === 'shared-mysql.project.prepare' && typeof request.redisEnabled !== 'boolean') throw new Error('redisEnabled must be a boolean');
+    if (request.operation === 'shared-mysql.project.prepare' && request.redisEnabled !== false) throw new Error('Redis credentials are not provisioned by the development/staging baseline');
     if (request.operation === 'shared-mysql.project.retire' && request.confirm !== true) throw new Error('Shared MySQL database retirement requires confirm=true');
     return;
   }
   if (request.operation === 'project-dependency.prepare-secrets') {
     if (!REPOSITORY_ID.test(request.repositoryId)) throw new Error('Invalid project dependency repository ID');
     if (!UUID.test(request.environmentId)) throw new Error('Invalid project dependency environment ID');
-    if (typeof request.mysqlEnabled !== 'boolean' || typeof request.redisEnabled !== 'boolean') {
-      throw new Error('Dependency enabled flags must be booleans');
-    }
+    if (typeof request.mysqlEnabled !== 'boolean') throw new Error('Dependency enabled flags must be booleans');
+    if (request.redisEnabled !== false) throw new Error('Redis is not part of the development/staging baseline');
     if (request.mysqlEnabled) throw new Error('Per-project MySQL secret preparation is deprecated; use shared MySQL project preparation');
     return;
   }
@@ -110,24 +109,21 @@ export function validateSandboxRuntimeRequest(request: SandboxRuntimeRequest): v
     if (request.limit !== undefined && (!Number.isInteger(request.limit) || request.limit < 1 || request.limit > 500)) throw new Error('limit must be between 1 and 500');
     return;
   }
-  if (request.operation === 'project-dependency.create' && request.dependency !== 'redis') throw new Error('Per-project MySQL dependency containers are deprecated; use the centrally managed shared MySQL service');
+  if (request.operation === 'project-dependency.create') throw new Error('New project dependency containers are disabled; MySQL is shared and Redis is not in the baseline');
   if (request.operation === 'project-service.create') {
     if (!UUID.test(request.workloadId)) throw new Error('Invalid project-service workload ID');
     if (!REPOSITORY_ID.test(request.repositoryId)) throw new Error('Invalid project-service repository ID');
     if (!UUID.test(request.releaseId) || !UUID.test(request.environmentId)) throw new Error('Invalid project release or environment ID');
     if (!/^[a-z][a-z0-9-]{1,63}$/.test(request.profileId) || !Number.isInteger(request.profileVersion) || request.profileVersion < 1 || request.profileVersion > 1000) throw new Error('Invalid project-service profile identity');
     if (!Array.isArray(request.dependencies) || new Set(request.dependencies.map((item) => item.name)).size !== request.dependencies.length
-      || request.dependencies.some((item) => !item || !['mysql','redis'].includes(item.name) || !IMAGE_DIGEST.test(item.image)
+      || request.dependencies.some((item) => !item || item.name !== 'mysql' || !IMAGE_DIGEST.test(item.image)
         || !['shared','project'].includes(item.scope) || typeof item.credentialMode !== 'string' || typeof item.isolation !== 'string'
         || !item.resources || (['cpuMilli','memoryMiB','pids','diskMiB'] as const).some((key) => !Number.isInteger(item.resources[key]) || Number(item.resources[key]) < 0))) throw new Error('Invalid project-service dependency manifest');
     if (request.dependencies.some((item) => item.name === 'mysql' && (item.scope !== 'shared' || item.serviceId !== 'shared-mysql-v1' || item.workloadId !== undefined
       || item.credentialMode !== 'project-database-user' || item.isolation !== 'shared-service-unix-socket' || item.databaseQuotaMiB !== 1536 || item.maxConnections !== 12
       || (['cpuMilli','memoryMiB','pids','diskMiB'] as const).some((key) => item.resources[key] !== 0)))) throw new Error('New MySQL project dependencies must use the shared service and per-project database grants');
-    if (request.dependencies.some((item) => item.name === 'redis' && (item.scope !== 'project' || item.serviceId !== undefined || !item.workloadId || !UUID.test(item.workloadId)
-      || item.credentialMode !== 'mounted-secret-file' || item.isolation !== 'project-private-network-and-instance' || item.restartPolicy !== 'no'))) throw new Error('Redis must remain a project-scoped optional dependency');
-    if (request.dependencies.some((item) => item.name === 'redis' && (item.resources.cpuMilli !== 200 || item.resources.memoryMiB !== 256 || item.resources.pids !== 64 || item.resources.diskMiB !== 1024))) throw new Error('Redis resource reservation does not match the approved project dependency profile');
-    if (request.profileId === 'laravel-php' && (request.profileVersion < 5 || !request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === 'shared-mysql-v1'))) throw new Error('New Laravel workloads require laravel-php@5 or later and shared MySQL');
-    if (request.profileId === 'project-dependency-acceptance' && (request.profileVersion < 2 || !request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === 'shared-mysql-v1'))) throw new Error('The legacy per-project MySQL acceptance profile is retired; use version 2');
+    if (request.profileId === 'laravel-php' && (request.profileVersion < 6 || !request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === 'shared-mysql-v1'))) throw new Error('New Laravel workloads require laravel-php@6 or later and shared MySQL');
+    if (request.profileId === 'project-dependency-acceptance' && (request.profileVersion < 4 || !request.dependencies.some((item) => item.name === 'mysql' && item.serviceId === 'shared-mysql-v1'))) throw new Error('The legacy per-project MySQL acceptance profile is retired; use version 4');
     if (!IMAGE_DIGEST.test(request.image)) throw new Error('Image must be pinned by sha256 digest');
     validateResources(request.resources);
     validateResources(request.reservationResources);
@@ -350,7 +346,7 @@ export interface SandboxRuntimeAdapter {
   inspectSharedMysqlProjectDatabase(input: { repositoryId: string; environmentId: string }): Promise<Record<string, unknown>>;
   revokeSharedMysqlProjectDatabase(input: { repositoryId: string; environmentId: string }): Promise<Record<string, unknown>>;
   retireSharedMysqlProjectDatabase(input: { repositoryId: string; environmentId: string; confirm: true }): Promise<Record<string, unknown>>;
-  createProjectDependencyWorkload(input: { workloadId: string; environmentId: string; repositoryId: string; dependency: 'mysql' | 'redis'; image: string; resources: RuntimeResources & { diskMiB: number }; reservationResources: RuntimeResources & { diskMiB: number }; restartPolicy: 'no' | 'always' | 'unless-stopped'; podName: string }): Promise<{ workload: RuntimeWorkloadRecord }>;
+  createProjectDependencyWorkload(input: { workloadId: string; environmentId: string; profileVersion: number; repositoryId: string; dependency: 'mysql' | 'redis'; image: string; resources: RuntimeResources & { diskMiB: number }; reservationResources: RuntimeResources & { diskMiB: number }; restartPolicy: 'no' | 'always' | 'unless-stopped'; podName: string }): Promise<{ workload: RuntimeWorkloadRecord }>;
   inspectProjectDependencyWorkload(workloadId: string): Promise<Record<string, unknown>>;
   startProjectDependencyWorkload(workloadId: string): Promise<Record<string, unknown>>;
   stopProjectDependencyWorkload(workloadId: string): Promise<Record<string, unknown>>;

@@ -45,20 +45,25 @@ describe('project-private Podman pod contract', () => {
     expect(installer).toContain('export VPS_SANDBOX_PROJECT_ENV_ROOTS_JSON=');
     expect(installer).toContain('setfacl -m u:vps-sandbox:--x,m::--x \"${configured_root}\"');
     expect(installer).toContain('install -d reapplies mode 0700');
+    expect(installer).toContain('/var/lib/vps-mcp-development/task-workspaces/worktrees');
+    expect(installer).toContain('APPROVED_PROJECT_SERVICE_IMAGES');
+    expect(installer).toContain('VPS_SANDBOX_ALLOWED_IMAGES');
     expect(installer).toContain('vps.slice');
     expect(installer).toContain('VPS_SANDBOX_GLOBAL_CPU_MILLI');
     expect(installer).toContain('VPS_SANDBOX_GLOBAL_MEMORY_MIB');
     expect(installer).toContain('systemctl --user start vps.slice');
     expect(installer).toContain('systemctl --user set-property --runtime vps.slice CPUWeight=100');
+    expect(installer).toContain('systemctl --user set-property --runtime vps-sandbox-workloads.slice');
+    expect(installer).toContain('systemctl --user start vps-sandbox-workloads.slice');
     expect(installer).toContain('CPUQuota=${CPU_QUOTA}');
     const aggregateSlice = fs.readFileSync(path.join(process.cwd(), 'systemd/user/vps.slice.in'), 'utf8');
     expect(aggregateSlice).toContain('CPUQuota=@@CPU_QUOTA@@');
     expect(aggregateSlice).toContain('MemoryMax=@@MEMORY_MAX@@');
     expect(aggregateSlice).toContain('TasksMax=@@GLOBAL_PIDS@@');
-    const legacySlice = fs.readFileSync(path.join(process.cwd(), 'systemd/user/vps-sandbox-workloads.slice.in'), 'utf8');
-    expect(legacySlice).toContain('CPUQuota=@@CPU_QUOTA@@');
-    expect(legacySlice).toContain('MemoryMax=@@MEMORY_MAX@@');
-    expect(legacySlice).toContain('TasksMax=@@GLOBAL_PIDS@@');
+    const workloadSlice = fs.readFileSync(path.join(process.cwd(), 'systemd/user/vps-sandbox-workloads.slice.in'), 'utf8');
+    expect(workloadSlice).toContain('CPUQuota=@@CPU_QUOTA@@');
+    expect(workloadSlice).toContain('MemoryMax=@@MEMORY_MAX@@');
+    expect(workloadSlice).toContain('TasksMax=@@GLOBAL_PIDS@@');
   });
 
   it('derives stable, repository-specific pod names', () => {
@@ -67,9 +72,9 @@ describe('project-private Podman pod contract', () => {
     expect(() => projectPodName('../escape')).toThrow('Invalid project pod repository identity');
   });
 
-  it('derives an absolute cgroupfs parent beneath the delegated user slice', () => {
-    expect(projectWorkloadCgroupParent(995)).toBe('/user.slice/user-995.slice/user@995.service/vps.slice/vps-mcp');
-    expect(projectWorkloadCgroupParent(0)).toBe('/user.slice/user-0.slice/user@0.service/vps.slice/vps-mcp');
+  it('uses the dedicated systemd-managed workload slice as the Podman cgroup parent', () => {
+    expect(projectWorkloadCgroupParent(995)).toBe('vps-sandbox-workloads.slice');
+    expect(projectWorkloadCgroupParent(0)).toBe('vps-sandbox-workloads.slice');
     expect(() => projectWorkloadCgroupParent(-1)).toThrow('Invalid sandbox UID');
   });
 
@@ -170,9 +175,9 @@ describe('project-private Podman pod contract', () => {
   });
 
   it('allows safe removal of an empty legacy pod with extra shared namespaces', () => {
-    const legacy = { ...pod, SharedNamespaces: ['ipc', 'net', 'uts'] };
+    const legacy = { ...pod, SharedNamespaces: ['ipc', 'net', 'uts'], Containers: [{ Id: pod.InfraContainerID, State: 'created' }] };
     expect(validateProjectPodRemovalInspection(legacy, repositoryId)).toMatchObject({
-      name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID, containers: [],
+      name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID, containers: [{ id: pod.InfraContainerID, state: 'created' }],
     });
     expect(() => validateProjectPodInspection(legacy, repositoryId)).toThrow('share only');
   });
@@ -180,7 +185,7 @@ describe('project-private Podman pod contract', () => {
   it('inspects legacy pods for migration without treating them as startable', () => {
     const legacy = {
       ...pod,
-      CgroupParent: 'vps-sandbox-workloads.slice',
+      CgroupParent: 'vps.slice',
       SharedNamespaces: ['net', 'ipc'],
       Containers: [
         { Id: pod.InfraContainerID, State: 'running' },
@@ -189,7 +194,7 @@ describe('project-private Podman pod contract', () => {
     };
     expect(validateProjectPodMigrationInspection(legacy, repositoryId)).toMatchObject({
       name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID,
-      cgroupParent: 'vps-sandbox-workloads.slice',
+      cgroupParent: 'vps.slice',
       containers: [{ id: pod.InfraContainerID }, { id: 'c'.repeat(64) }],
     });
     expect(() => validateProjectPodInspection(legacy, repositoryId)).toThrow('share only');
@@ -204,7 +209,7 @@ describe('project-private Podman pod contract', () => {
   });
 
   it('allows a legacy cgroup parent only for removal, never for normal pod validation', () => {
-    const legacy = { ...pod, CgroupParent: 'vps-sandbox-workloads.slice' };
+    const legacy = { ...pod, CgroupParent: `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp`, Containers: [{ Id: pod.InfraContainerID, State: 'created' }] };
     expect(validateProjectPodRemovalInspection(legacy, repositoryId)).toMatchObject({
       name: podName, id: pod.Id, infraContainerId: pod.InfraContainerID,
     });
@@ -220,7 +225,9 @@ describe('project-private Podman pod contract', () => {
       ...pod, InfraConfig: { HostNetwork: false, PortBindings: { '3306/tcp': [{ HostPort: '3306' }] } },
     }, repositoryId)).toThrow('publish host ports');
     expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: 'bad' }] }, repositoryId)).toThrow('invalid ID');
-    expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: 'c'.repeat(64) }] }, repositoryId)).toThrow('still contains workload containers');
+    expect(validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: pod.InfraContainerID }, { Id: 'c'.repeat(64), State: 'exited' }] }, repositoryId)).toMatchObject({ containers: [{ id: pod.InfraContainerID }, { id: 'c'.repeat(64), state: 'exited' }] });
+    expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: pod.InfraContainerID }, { Id: pod.InfraContainerID }] }, repositoryId)).toThrow('duplicate container identities');
+    expect(() => validateProjectPodRemovalInspection({ ...pod, Containers: [{ Id: 'c'.repeat(64) }] }, repositoryId)).toThrow('exactly one infrastructure container');
   });
 
   it('verifies the infra container uses the private project-scoped keep-id mapping', () => {

@@ -88,7 +88,7 @@ command -v find >/dev/null || { echo "find is required for inherited worktree AC
 
 # Resolve the block devices backing approved workspace roots. The quota broker
 # uses DevicePolicy=closed and receives access only to these devices.
-for workspace_root in /var/lib/vps-mcp/task-workspaces/worktrees /srv/vps-mcp-workspaces "${PROJECT_ENV_ROOTS[@]}"; do
+for workspace_root in /var/lib/vps-mcp/task-workspaces/worktrees /var/lib/vps-mcp-development/task-workspaces/worktrees /srv/vps-mcp-workspaces "${PROJECT_ENV_ROOTS[@]}"; do
   [[ -d "$workspace_root" ]] || continue
 
   source_device="$(findmnt -n -o SOURCE -T "$workspace_root")"
@@ -163,9 +163,70 @@ else
   echo "Preserving existing ${RUNTIME_ENV}; inspect its D-Bus and workspace-root values manually."
 fi
 
-# Rootless Podman uses cgroupfs beneath this delegated user-manager slice.
-# The explicit vps-mcp child is the stable parent for all managed containers
-# and pods; it inherits the aggregate ceilings configured on vps.slice.
+# The development MCP has its own registered worktree root. Add it only when
+# task workspace mounting is already explicitly enabled; never enable an empty
+# allowlist or accept arbitrary paths from the environment file.
+CURRENT_WORKSPACE_ROOTS="$(sed -n 's/^VPS_SANDBOX_ALLOWED_WORKSPACE_ROOTS=//p' "${RUNTIME_ENV}" | tail -n 1)"
+if [[ -n "${CURRENT_WORKSPACE_ROOTS}" ]]; then
+  IFS=, read -r -a CONFIGURED_WORKSPACE_ROOTS <<< "${CURRENT_WORKSPACE_ROOTS}"
+  for configured_workspace_root in "${CONFIGURED_WORKSPACE_ROOTS[@]}"; do
+    case "${configured_workspace_root}" in
+      /var/lib/vps-mcp/task-workspaces/worktrees|/var/lib/vps-mcp-development/task-workspaces/worktrees|/srv/vps-mcp-workspaces) ;;
+      *) echo "Unsupported VPS_SANDBOX_ALLOWED_WORKSPACE_ROOTS entry: ${configured_workspace_root}" >&2; exit 2 ;;
+    esac
+  done
+  case ",${CURRENT_WORKSPACE_ROOTS}," in
+    *,/var/lib/vps-mcp-development/task-workspaces/worktrees,*) ;;
+    *)
+      UPDATED_WORKSPACE_ROOTS="${CURRENT_WORKSPACE_ROOTS},/var/lib/vps-mcp-development/task-workspaces/worktrees"
+      RUNTIME_ENV_TMP="$(mktemp "${RUNTIME_ENV}.XXXXXX")"
+      awk '!/^VPS_SANDBOX_ALLOWED_WORKSPACE_ROOTS=/' "${RUNTIME_ENV}" > "${RUNTIME_ENV_TMP}"
+      printf 'VPS_SANDBOX_ALLOWED_WORKSPACE_ROOTS=%s\n' "${UPDATED_WORKSPACE_ROOTS}" >> "${RUNTIME_ENV_TMP}"
+      chown root:vps-sandbox "${RUNTIME_ENV_TMP}"
+      chmod 0640 "${RUNTIME_ENV_TMP}"
+      mv -f "${RUNTIME_ENV_TMP}" "${RUNTIME_ENV}"
+      ;;
+  esac
+fi
+
+# Keep the host image allowlist in sync with the immutable images approved by
+# the checked-in project dependency policy. Preserve other valid, explicitly
+# configured task images; discard malformed digest entries that runtime policy
+# would reject anyway.
+APPROVED_PROJECT_IMAGES="$(REPO_DIR="${REPO_DIR}" /usr/bin/node --input-type=module -e '
+  import path from "node:path";
+  import { pathToFileURL } from "node:url";
+  const policy = await import(pathToFileURL(path.join(process.env.REPO_DIR, "scripts/project-dependency.mjs")));
+  const images = [...new Set([...policy.APPROVED_PROJECT_SERVICE_IMAGES, ...policy.APPROVED_PROJECT_DEPENDENCY_IMAGES])];
+  if (images.some((image) => !/^[a-z0-9][a-z0-9._/:+-]{0,180}@sha256:[a-f0-9]{64}$/i.test(image))) process.exit(2);
+  process.stdout.write(images.join(","));
+')"
+CURRENT_ALLOWED_IMAGES="$(sed -n 's/^VPS_SANDBOX_ALLOWED_IMAGES=//p' "${RUNTIME_ENV}" | tail -n 1)"
+IFS=, read -r -a CONFIGURED_IMAGES <<< "${CURRENT_ALLOWED_IMAGES}"
+UPDATED_ALLOWED_IMAGES=""
+append_allowed_image() {
+  local candidate="$1"
+  [[ "${candidate}" =~ ^[a-z0-9][a-z0-9._/:+-]{0,180}@sha256:[a-f0-9]{64}$ ]] || return 0
+  case ",${UPDATED_ALLOWED_IMAGES}," in
+    *,"${candidate}",*) ;;
+    *) UPDATED_ALLOWED_IMAGES="${UPDATED_ALLOWED_IMAGES:+${UPDATED_ALLOWED_IMAGES},}${candidate}" ;;
+  esac
+}
+for configured_image in "${CONFIGURED_IMAGES[@]}"; do append_allowed_image "${configured_image}"; done
+IFS=, read -r -a APPROVED_IMAGES <<< "${APPROVED_PROJECT_IMAGES}"
+for approved_image in "${APPROVED_IMAGES[@]}"; do append_allowed_image "${approved_image}"; done
+if [[ "${UPDATED_ALLOWED_IMAGES}" != "${CURRENT_ALLOWED_IMAGES}" ]]; then
+  RUNTIME_ENV_TMP="$(mktemp "${RUNTIME_ENV}.XXXXXX")"
+  awk '!/^VPS_SANDBOX_ALLOWED_IMAGES=/' "${RUNTIME_ENV}" > "${RUNTIME_ENV_TMP}"
+  printf 'VPS_SANDBOX_ALLOWED_IMAGES=%s\n' "${UPDATED_ALLOWED_IMAGES}" >> "${RUNTIME_ENV_TMP}"
+  chown root:vps-sandbox "${RUNTIME_ENV_TMP}"
+  chmod 0640 "${RUNTIME_ENV_TMP}"
+  mv -f "${RUNTIME_ENV_TMP}" "${RUNTIME_ENV}"
+fi
+
+# Rootless Podman uses the systemd cgroup manager beneath the delegated user manager.
+# The dedicated workload slice is the stable parent for all managed containers
+# and pods, with its own ceilings nested beneath the VPS aggregate limit.
 read_runtime_setting() {
   local key="$1" value
   value="$(sed -n "s/^${key}=//p" "${RUNTIME_ENV}" | tail -n 1)"

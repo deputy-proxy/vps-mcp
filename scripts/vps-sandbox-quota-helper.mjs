@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-const roots=['/var/lib/vps-mcp/task-workspaces/worktrees','/srv/vps-mcp-workspaces'];
+const roots=['/var/lib/vps-mcp/task-workspaces/worktrees','/var/lib/vps-mcp-development/task-workspaces/worktrees','/srv/vps-mcp-workspaces'];
 const mapFile='/etc/vps-sandbox/project-quotas.json';
 const stagingRoot='/var/lib/vps-sandbox-mounts';
 const sharedMysqlRoot='/var/lib/vps-sandbox/shared-services/mysql';
@@ -12,8 +12,55 @@ const sharedMysqlDataRoot=path.join(sharedMysqlRoot,'data');
 const sharedMysqlSecretsRoot=path.join(sharedMysqlRoot,'secrets');
 const repoRe=/^[a-z0-9][a-z0-9._-]{1,199}$/i;
 const uuidRe=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const PROJECT_RUNTIME_UID=10001;
 const run=(cmd,args,timeout=30000)=>execFileSync(cmd,args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout,env:{PATH:'/usr/sbin:/usr/bin:/sbin:/bin'}}).trim();
 export function isMountpoint(target, execFile=execFileSync){try{execFile('/usr/bin/mountpoint',['-q',target],{stdio:'ignore',timeout:5000});return true;}catch(e){if(e.status===1||e.status===32)return false;throw e;}}
+// Project containers run as UID 10001 inside Podman's rootless user namespace.
+// Host ACLs must target its subordinate-ID mapping, not the vps-sandbox host UID.
+export function projectRuntimeSubuidRange(subuidRecords){
+ const matches=String(subuidRecords).split(/\r?\n/).map((line)=>line.trim()).filter(Boolean).map((line)=>line.split(':')).filter(([name])=>name==='vps-sandbox');
+ if(matches.length!==1||matches[0].length!==3)throw Error('vps-sandbox must have exactly one subordinate UID range');
+ const start=Number(matches[0][1]);const count=Number(matches[0][2]);
+ if(!Number.isSafeInteger(start)||start<1||!Number.isSafeInteger(count)||count<1||!Number.isSafeInteger(start+count))throw Error('vps-sandbox subordinate UID range does not cover the project runtime UID');
+ return {start,count,end:start+count};
+}
+export function projectRuntimeHostUid(subuidRecords,containerUid=PROJECT_RUNTIME_UID){
+ if(!Number.isInteger(containerUid)||containerUid<0)throw Error('Project runtime container UID is invalid');
+ const range=projectRuntimeSubuidRange(subuidRecords);
+ if(containerUid>=range.count)throw Error('vps-sandbox subordinate UID range does not cover the project runtime UID');
+ return range.start+containerUid;
+}
+export function projectRuntimeStaleUidAclEntries(aclText,range,keepUid=null){
+ const matches=String(aclText).split(/\r?\n/).map((line)=>/^(?:default:)?user:(\d+):/.exec(line)).filter(Boolean);
+ return [...new Set(matches.map((match)=>Number(match[1])).filter((uid)=>Number.isSafeInteger(uid)&&uid>=range.start&&uid<range.end&&uid!==keepUid))].sort((a,b)=>a-b);
+}
+export function projectDirectoryAclIsSafe(aclText){
+ const lines=String(aclText).split(/\r?\n/);
+ const required=['group::','other::'];
+ for(const prefix of required){if(!lines.some((line)=>line.startsWith(prefix)))return false;}
+ return lines.every((line)=>{
+  if(!/^(?:default:)?(?:group:|other:)/.test(line))return true;
+  const permissions=line.slice(line.lastIndexOf(':')+1);
+  return !permissions.includes('w');
+ });
+}
+function projectRuntimeSubuidRangeFromSystem(){return projectRuntimeSubuidRange(fs.readFileSync('/etc/subuid','utf8'));}
+function projectRuntimeHostUidFromSystem(){return projectRuntimeHostUid(fs.readFileSync('/etc/subuid','utf8'));}
+function grantSharedMysqlSocketTraversal(){
+ const runtimeUid=projectRuntimeHostUidFromSystem();
+ reconcileProjectRuntimeAclTree(sharedMysqlSocketRoot,runtimeUid);
+ run('/usr/bin/setfacl',['-m','u:'+runtimeUid+':--x',sharedMysqlSocketRoot]);
+ const acl=run('/usr/bin/getfacl',['-cp',sharedMysqlSocketRoot]);
+ if(!acl.split(/\r?\n/).includes('user:'+runtimeUid+':--x'))throw Error('Shared MySQL socket directory does not grant the mapped application UID traversal-only access');
+}
+// Keep the runtime manager's access and grant the mapped non-root app UID read-only access.
+function reconcileProjectRuntimeEnvironmentAccess(runtimeEnv){
+ const hostUid=projectRuntimeHostUidFromSystem();
+ reconcileProjectRuntimeAclTree(runtimeEnv,hostUid);
+ run('/usr/bin/setfacl',['-m','u:'+hostUid+':r--',runtimeEnv]);
+ const verified=run('/usr/bin/getfacl',['-cp',runtimeEnv]);
+ if(!verified.split(/\r?\n/).includes('user:'+hostUid+':r--'))throw Error('Project runtime environment ACL does not grant the mapped application UID read access');
+}
 export function applyWorkspaceProjectQuota(repositoryId,worktreeId,diskMiB){
  if(process.getuid()!==0)throw Error('Quota helper must run as root');
  if(!repoRe.test(repositoryId)||!uuidRe.test(worktreeId))throw Error('Invalid repository or worktree identity');
@@ -241,40 +288,160 @@ export function resolveProjectServicePaths(repositoryId,releaseId){
 function assertProjectEnvironmentOwnership(sources,repositoryId){
  const configured=projectEnvironmentRootForRepository(repositoryId);
  const expectedUid=Number(run('/usr/bin/id',['-u',configured.owner]));
+ const expectedGid=Number(run('/usr/bin/id',['-g',configured.owner]));
  for(const [label,directory] of [
   ['project environment root',configured.root],['repository environment',sources.environment],
   ['project release',sources.release],['project storage',sources.storage],['project cache',sources.cache],['project logs',sources.logs],
  ]){
   const stat=fs.lstatSync(directory);
   if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(directory)!==directory)throw Error(label+' is not a canonical real directory');
-  if(stat.uid!==expectedUid||(stat.mode&0o002)!==0)throw Error(label+' has unexpected ownership or world-writable permissions');
+  if(stat.uid!==expectedUid||stat.gid!==expectedGid||(stat.mode&0o002)!==0||!projectDirectoryAclIsSafe(run('/usr/bin/getfacl',['-cp',directory])))throw Error(label+' has unexpected ownership or unsafe group/other ACL permissions');
  }
+}
+
+export function projectServiceMountpointPlan(release,storage){
+ if(!path.isAbsolute(release)||!path.isAbsolute(storage))throw Error('Project service mountpoint roots must be absolute paths');
+ return {
+  releaseStorage:path.join(release,'storage'),
+  releaseBootstrap:path.join(release,'bootstrap'),
+  releaseCache:path.join(release,'bootstrap','cache'),
+  storageLogs:path.join(storage,'logs'),
+ };
+}
+function ensureProjectServiceMountpointDirectory(directory,ownerUid,ownerGid,mode,label){
+ let stat;
+ try{stat=fs.lstatSync(directory);}
+ catch(error){
+  if(error.code!=='ENOENT')throw error;
+  fs.mkdirSync(directory,{mode});
+  fs.chownSync(directory,ownerUid,ownerGid);
+  fs.chmodSync(directory,mode);
+  stat=fs.lstatSync(directory);
+ }
+ if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(directory)!==directory)throw Error(label+' must be a canonical real directory');
+ if(stat.uid!==ownerUid||stat.gid!==ownerGid||(stat.mode&0o002)!==0||!projectDirectoryAclIsSafe(run('/usr/bin/getfacl',['-cp',directory])))throw Error(label+' has unexpected ownership or unsafe group/other ACL permissions');
+}
+function ensureProjectServiceMountpointDirectories(sources,repositoryId){
+ const configured=projectEnvironmentRootForRepository(repositoryId);
+ const ownerUid=Number(run('/usr/bin/id',['-u',configured.owner]));
+ const ownerGid=Number(run('/usr/bin/id',['-g',configured.owner]));
+ const plan=projectServiceMountpointPlan(sources.release,sources.storage);
+ ensureProjectServiceMountpointDirectory(plan.releaseStorage,ownerUid,ownerGid,0o755,'Project release storage mountpoint');
+ ensureProjectServiceMountpointDirectory(plan.releaseBootstrap,ownerUid,ownerGid,0o755,'Project release bootstrap mountpoint');
+ ensureProjectServiceMountpointDirectory(plan.releaseCache,ownerUid,ownerGid,0o755,'Project release cache mountpoint');
+ ensureProjectServiceMountpointDirectory(plan.storageLogs,ownerUid,ownerGid,0o770,'Project persistent storage logs mountpoint');
+ return plan;
 }
 
 export function projectRuntimeAclPlan(repositoryId,releaseId){
  const sources=resolveProjectServicePaths(repositoryId,releaseId);
  return {readOnly:[sources.release],writable:[sources.storage,sources.cache,sources.logs]};
 }
+// The app release is mounted read-only. Point .env at a file mounted under /tmp,
+// whose tmpfs parent is writable while crun prepares the nested bind mount.
+export function ensureProjectRuntimeEnvSymlink(release){
+ const releaseStat=fs.lstatSync(release);
+ if(!releaseStat.isDirectory()||releaseStat.isSymbolicLink()||fs.realpathSync(release)!==release)throw Error('Project release must be a canonical real directory');
+ const target=path.join(release,'.env');
+ const containerTarget='/tmp/vps-mcp-runtime.env';
+ try{
+  const stat=fs.lstatSync(target);
+  if(stat.isSymbolicLink()){
+   if(fs.readlinkSync(target)!==containerTarget)throw Error('Project release .env symlink does not target the isolated runtime environment mount');
+   return {path:target,created:false};
+  }
+  if(!stat.isFile()||stat.size!==0||stat.uid!==releaseStat.uid||stat.gid!==releaseStat.gid||(stat.mode&0o022)!==0)throw Error('Project release .env must be an empty regular file or the canonical runtime environment symlink');
+  fs.unlinkSync(target);
+ }catch(error){if(error.code!=='ENOENT')throw error;}
+ fs.symlinkSync(containerTarget,target);
+ try{fs.lchownSync(target,releaseStat.uid,releaseStat.gid);}catch(error){fs.unlinkSync(target);throw error;}
+ return {path:target,created:true};
+}
+function ensureProjectMountpointDirectory(parent,relativePath,label){
+ const parentStat=fs.lstatSync(parent);
+ if(!parentStat.isDirectory()||parentStat.isSymbolicLink()||fs.realpathSync(parent)!==parent)throw Error(label+' parent must be a canonical real directory');
+ let current=parent;
+ for(const part of relativePath.split('/')){
+  if(!part||part==='.'||part==='..')throw Error(label+' path is invalid');
+  current=path.join(current,part);
+  try{fs.mkdirSync(current,{mode:0o750});fs.chownSync(current,parentStat.uid,parentStat.gid);fs.chmodSync(current,0o750);}
+  catch(error){if(error.code!=='EEXIST')throw error;}
+  const stat=fs.lstatSync(current);
+  if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(current)!==current)throw Error(label+' must be a canonical real directory');
+ }
+ return current;
+}
+export function ensureProjectServiceMountpoints(release,storage){
+ for(const [directory,label] of [[release,'Project release'],[storage,'Project storage']]){
+  const stat=fs.lstatSync(directory);
+  if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(directory)!==directory)throw Error(label+' must be a canonical real directory');
+ }
+ const releaseStorage=ensureProjectMountpointDirectory(release,'storage','Project release storage mountpoint');
+ const cache=ensureProjectMountpointDirectory(release,'bootstrap/cache','Project bootstrap cache mountpoint');
+ for(const relative of ['app','app/public','framework','framework/cache','framework/cache/data','framework/sessions','framework/testing','framework/views','logs']){
+  ensureProjectMountpointDirectory(storage,relative,'Persistent Laravel storage directory');
+ }
+ return {storage:releaseStorage,cache,persistentStorage:storage};
+}
+function revokeMappedUidAclTree(directory,uid){
+ const checks='if /usr/bin/getfacl -cp \"$p\" | /usr/bin/grep -q \"^user:'+uid+':\"; then /usr/bin/setfacl -x u:'+uid+' \"$p\"; fi; if [ -d \"$p\" ] && /usr/bin/getfacl -cp \"$p\" | /usr/bin/grep -q \"^default:user:'+uid+':\"; then /usr/bin/setfacl -x d:u:'+uid+' \"$p\"; fi;';
+ run('/usr/bin/find',[directory,'-xdev','(','-type','f','-o','-type','d',')','-exec','/bin/sh','-c','for p do '+checks+' done','sh','{}','+'],120000);
+}
+function reconcileProjectRuntimeAclTree(directory,keepUid){
+ const range=projectRuntimeSubuidRangeFromSystem();
+ const acl=run('/usr/bin/getfacl',['-cp',directory]);
+ for(const uid of projectRuntimeStaleUidAclEntries(acl,range,keepUid))revokeMappedUidAclTree(directory,uid);
+}
+export function ensureProjectServiceMountTargets(release,storage){
+ const releaseStat=fs.lstatSync(release);
+ if(!releaseStat.isDirectory()||releaseStat.isSymbolicLink()||fs.realpathSync(release)!==release)throw Error('Project release must be a canonical real directory');
+ const storageStat=fs.lstatSync(storage);
+ if(!storageStat.isDirectory()||storageStat.isSymbolicLink()||fs.realpathSync(storage)!==storage)throw Error('Project storage must be a canonical real directory');
+ const ensureDirectory=(base,relative,owner)=>{
+  let current=base;
+  for(const segment of relative.split('/')){
+   current=path.join(current,segment);
+   try{fs.mkdirSync(current,{mode:0o755});fs.chownSync(current,owner.uid,owner.gid);}
+   catch(error){if(error.code!=='EEXIST')throw error;}
+   const stat=fs.lstatSync(current);
+   if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(current)!==current
+     ||stat.uid!==owner.uid||stat.gid!==owner.gid)throw Error('Project-service mountpoint must be a canonical directory owned by its project source');
+  }
+  return current;
+ };
+ return {
+  releaseStorage:ensureDirectory(release,'storage',releaseStat),
+  releaseCache:ensureDirectory(release,'bootstrap/cache',releaseStat),
+  storageLogs:ensureDirectory(storage,'logs',storageStat),
+ };
+}
+
 function grantProjectRuntimeAccess(repositoryId,releaseId){
  const plan=projectRuntimeAclPlan(repositoryId,releaseId);
- for(const directory of plan.readOnly)run('/usr/bin/setfacl',['-R','-m','u:vps-sandbox:rX',directory],120000);
+ const runtimeUid=projectRuntimeHostUidFromSystem();
+ for(const directory of [...plan.readOnly,...plan.writable])reconcileProjectRuntimeAclTree(directory,runtimeUid);
+ for(const directory of plan.readOnly)run('/usr/bin/setfacl',['-R','-m','u:vps-sandbox:rX','-m','u:'+runtimeUid+':rX',directory],120000);
  for(const directory of plan.writable){
-  run('/usr/bin/setfacl',['-R','-m','u:vps-sandbox:rwX',directory],120000);
-  run('/usr/bin/setfacl',['-m','d:u:vps-sandbox:rwX',directory]);
-  run('/usr/bin/find',[directory,'-type','d','-exec','/usr/bin/setfacl','-m','d:u:vps-sandbox:rwX','{}','+'],120000);
+  run('/usr/bin/setfacl',['-R','-m','u:vps-sandbox:rwX','-m','u:'+runtimeUid+':rwX',directory],120000);
+  run('/usr/bin/setfacl',['-m','d:u:vps-sandbox:rwX','-m','d:u:'+runtimeUid+':rwX',directory]);
+  run('/usr/bin/find',[directory,'-type','d','-exec','/usr/bin/setfacl','-m','d:u:vps-sandbox:rwX','-m','d:u:'+runtimeUid+':rwX','{}','+'],120000);
  }
 }
-function revokeAclTree(directory,defaultAcl){
- const expression=defaultAcl?'^default:user:vps-sandbox:':'^user:vps-sandbox:';
- const acl=defaultAcl?'d:u:vps-sandbox':'u:vps-sandbox';
- run('/usr/bin/find',[directory,...(defaultAcl?['-type','d']:['(','-type','f','-o','-type','d',')']),'-exec','/bin/sh','-c',
-  'for p do if /usr/bin/getfacl -cp "$p" | /usr/bin/grep -q "'+expression+'"; then /usr/bin/setfacl -x '+acl+' "$p"; fi; done',
-  'sh','{}','+'],120000);
+function revokeAclTree(directory,defaultAcl,runtimeUid){
+ const prefix=defaultAcl?'default:':'';
+ const entries=[['^'+prefix+'user:vps-sandbox:','u:vps-sandbox'],['^'+prefix+'user:'+runtimeUid+':','u:'+runtimeUid]];
+ const checks=entries.map(([expression,acl])=>'if /usr/bin/getfacl -cp "$p" | /usr/bin/grep -q "'+expression+'"; then /usr/bin/setfacl -x '+(defaultAcl?'d:':'')+acl+' "$p"; fi;').join(' ');
+ run('/usr/bin/find',[directory,...(defaultAcl?['-type','d']:['(','-type','f','-o','-type','d',')']),'-exec','/bin/sh','-c','for p do '+checks+' done','sh','{}','+'],120000);
 }
 function revokeProjectRuntimeAccess(repositoryId,releaseId){
  const plan=projectRuntimeAclPlan(repositoryId,releaseId);
- for(const directory of [...plan.readOnly,...plan.writable])revokeAclTree(directory,false);
- for(const directory of plan.writable)revokeAclTree(directory,true);
+ const sources=resolveProjectServicePaths(repositoryId,releaseId);
+ const runtimeUid=projectRuntimeHostUidFromSystem();
+ for(const directory of [...plan.readOnly,...plan.writable])reconcileProjectRuntimeAclTree(directory,null);
+ for(const directory of [...plan.readOnly,...plan.writable])revokeAclTree(directory,false,runtimeUid);
+ for(const directory of plan.writable)revokeAclTree(directory,true,runtimeUid);
+ const runtimeEnv=path.join(sources.runtimeConfig,'runtime.env');
+ try{const stat=fs.lstatSync(runtimeEnv);if(stat.isFile()&&!stat.isSymbolicLink())reconcileProjectRuntimeAclTree(runtimeEnv,null);}catch(error){if(error.code!=='ENOENT')throw error;}
 }
 function ensureProjectStagingDirectory(target,sandboxGid){
  fs.mkdirSync(target,{recursive:true,mode:0o750});
@@ -330,6 +497,7 @@ function ensureSharedMysqlDirectories(){
   if(!st.isDirectory()||st.isSymbolicLink()||fs.realpathSync(directory)!==directory)throw Error('Shared MySQL path is not a canonical directory');
   fs.chownSync(directory,owner,group);fs.chmodSync(directory,mode);
  }
+ grantSharedMysqlSocketTraversal();
  const writeIfAbsent=(file,content)=>{
   try{const st=fs.lstatSync(file);if(!st.isFile()||st.isSymbolicLink()||st.uid!==0||st.gid!==gid||(st.mode&0o777)!==0o440)throw Error('Existing shared MySQL secret has unsafe ownership or permissions');return fs.readFileSync(file,'utf8');}
   catch(error){if(error.code!=='ENOENT')throw error;writeProtectedSecret(file,content,gid);return content;}
@@ -342,6 +510,7 @@ function ensureSharedMysqlDirectories(){
  return {ok:true,serviceId:'shared-mysql-v1',quota,paths:{data:sharedMysqlDataRoot,socket:sharedMysqlSocketRoot,secrets:sharedMysqlSecretsRoot},createdWithoutReturningValues:true};
 }
 function prepareSharedMysqlProjectSecrets(repositoryId,environmentId,redisEnabled){
+ if(redisEnabled!==false)throw Error('Redis credentials are not provisioned by the development/staging baseline');
  if(process.getuid()!==0)throw Error('Shared project database secrets must be prepared by root');
  if(!repoRe.test(repositoryId)||!uuidRe.test(environmentId)||typeof redisEnabled!=='boolean')throw Error('Invalid shared project database identity');
  const configured=projectEnvironmentRootForRepository(repositoryId);
@@ -370,7 +539,7 @@ function prepareSharedMysqlProjectSecrets(repositoryId,environmentId,redisEnable
   if(!match)throw Error('Existing Redis ACL file does not match the isolated application-user policy');
   redisPassword=match[1];
   if(writeIfAbsent(path.join(redis,'redis-app-password'),redisPassword)!==redisPassword)throw Error('Existing Redis application credential does not match its protected ACL');
-  const redisConfig='bind 0.0.0.0\nprotected-mode yes\naclfile /run/secrets/redis-users.acl\ndir /data\nsave ""\nappendonly no\n';
+  const redisConfig='bind 0.0.0.0\nprotected-mode yes\ndir /data\nsave ""\nappendonly no\n';
   if(writeIfAbsent(path.join(redis,'redis.conf'),redisConfig)!==redisConfig)throw Error('Existing Redis configuration does not match its isolated cache policy');
  }
  writeIfAbsent(path.join(backupSecrets,'backup.key'),randomBytes(32).toString('base64url'));
@@ -380,11 +549,13 @@ function prepareSharedMysqlProjectSecrets(repositoryId,environmentId,redisEnable
  run('/usr/bin/setfacl',['-m','u:vps-sandbox:rwX','-m','d:u:vps-sandbox:rwX',backups]);
  const runtimeEnv=['APP_ENV=local','APP_DEBUG=true',`APP_KEY=base64:${appKey}`,'LOG_CHANNEL=stderr',
   'DB_CONNECTION=mysql','DB_HOST=localhost','DB_SOCKET=/run/mysql/mysqld.sock','DB_DATABASE='+database,'DB_USERNAME='+username,'DB_PASSWORD='+appPassword,
-  `CACHE_STORE=${redisEnabled?'redis':'file'}`,'SESSION_DRIVER=file','QUEUE_CONNECTION=sync',
+  `CACHE_STORE=${redisEnabled?'redis':'file'}`,'SESSION_DRIVER=file','QUEUE_CONNECTION=database',
   ...(redisEnabled?['REDIS_CLIENT=phpredis','REDIS_HOST=127.0.0.1','REDIS_PASSWORD='+redisPassword,'REDIS_PORT=6379','REDIS_USERNAME=app']:[]),
  ].join('\n')+'\n';
- if(writeIfAbsent(path.join(application,'runtime.env'),runtimeEnv)!==runtimeEnv)throw Error('Existing project runtime configuration does not match its shared database identity and optional dependency selection');
- return {ok:true,repositoryId,environmentId,database,username,redisEnabled,secretPaths:{application:'/secrets/application',backup:'/secrets/backup',redis:redisEnabled?'/secrets/redis':null},createdWithoutReturningValues:true};
+ const runtimeEnvPath=path.join(application,'runtime.env');
+ if(writeIfAbsent(runtimeEnvPath,runtimeEnv)!==runtimeEnv)throw Error('Existing project runtime configuration does not match its shared database identity and optional dependency selection');
+ reconcileProjectRuntimeEnvironmentAccess(runtimeEnvPath);
+ return {ok:true,repositoryId,environmentId,database,username,redisEnabled,runtimeAccessGranted:true,secretPaths:{application:'/secrets/application',backup:'/secrets/backup',redis:redisEnabled?'/secrets/redis':null},createdWithoutReturningValues:true};
 }
 
 export function stageProjectServiceMounts(repositoryId,workloadId,releaseId,sharedMysqlEnabled=false){
@@ -392,8 +563,12 @@ export function stageProjectServiceMounts(repositoryId,workloadId,releaseId,shar
  if(!repoRe.test(repositoryId)||!uuidRe.test(workloadId))throw Error('Invalid project staging identity');
  const sources=resolveProjectServicePaths(repositoryId,releaseId);
  assertProjectEnvironmentOwnership(sources,repositoryId);
+ ensureProjectServiceMountTargets(sources.release,sources.storage);
+ ensureProjectRuntimeEnvSymlink(sources.release);
+ ensureProjectServiceMountpoints(sources.release,sources.storage);
+ ensureProjectServiceMountpointDirectories(sources,repositoryId);
  if(typeof sharedMysqlEnabled!=='boolean')throw Error('Shared MySQL mount selection must be boolean');
- if(sharedMysqlEnabled){canonicalDirectory(sharedMysqlSocketRoot,'Shared MySQL socket directory');const socket=fs.lstatSync(path.join(sharedMysqlSocketRoot,'mysqld.sock'));if(!socket.isSocket()||socket.isSymbolicLink())throw Error('Shared MySQL Unix socket is unavailable');}
+ if(sharedMysqlEnabled){grantSharedMysqlSocketTraversal();canonicalDirectory(sharedMysqlSocketRoot,'Shared MySQL socket directory');const socket=fs.lstatSync(path.join(sharedMysqlSocketRoot,'mysqld.sock'));if(!socket.isSocket()||socket.isSymbolicLink())throw Error('Shared MySQL Unix socket is unavailable');}
  const sandboxGid=Number(run('/usr/bin/id',['-g','vps-sandbox']));
  const base=path.join(stagingRoot,'projects',repositoryId,workloadId);
  ensureProjectStagingDirectory(path.join(stagingRoot,'projects'),sandboxGid);
@@ -405,6 +580,7 @@ export function stageProjectServiceMounts(repositoryId,workloadId,releaseId,shar
  const runtimeEnv=path.join(runtimeConfig,'runtime.env');
  const runtimeEnvStat=fs.lstatSync(runtimeEnv);
  if(!runtimeEnvStat.isFile()||runtimeEnvStat.isSymbolicLink()||runtimeEnvStat.uid!==0||runtimeEnvStat.gid!==sandboxGid||(runtimeEnvStat.mode&0o777)!==0o440)throw Error('Project runtime environment file has unsafe ownership or permissions');
+ reconcileProjectRuntimeEnvironmentAccess(runtimeEnv);
  const targets={release:path.join(base,'release'),storage:path.join(base,'storage'),cache:path.join(base,'cache'),logs:path.join(base,'logs'),runtimeConfig:path.join(base,'runtime-config'),...(sharedMysqlEnabled?{mysqlSocket:path.join(base,'mysql-socket')}:{})};
  for(const target of Object.values(targets))try{fs.mkdirSync(target,{mode:0o750});}catch(e){if(e.code!=='EEXIST')throw e;}
  const keys=['release','storage','cache','logs','runtimeConfig',...(sharedMysqlEnabled?['mysqlSocket']:[])];
@@ -420,7 +596,8 @@ export function stageProjectServiceMounts(repositoryId,workloadId,releaseId,shar
  const created=[];
  try{
   grantProjectRuntimeAccess(repositoryId,releaseId);
-  for(const key of keys){const source=key==='mysqlSocket'?sharedMysqlSocketRoot:sources[key];if(mountProjectPath(source,targets[key],key==='release'||key==='runtimeConfig'||key==='mysqlSocket'))created.push(key);}
+  // Keep the release bind writable at the mount layer so OCI can prepare nested /app mountpoints. The mapped app UID remains read-only there through the ACL plan above.
+  for(const key of keys){const source=key==='mysqlSocket'?sharedMysqlSocketRoot:sources[key];if(mountProjectPath(source,targets[key],key==='runtimeConfig'||key==='mysqlSocket'))created.push(key);}
  }catch(error){
   for(const key of created.reverse()){
    const target=targets[key];
@@ -490,6 +667,7 @@ function writeProtectedSecret(file,content,sandboxGid){
  return true;
 }
 export function prepareProjectDependencySecrets(repositoryId,environmentId,mysqlEnabled,redisEnabled){
+ if(redisEnabled!==false)throw Error('Redis credentials are not provisioned by the development/staging baseline');
  if(process.getuid()!==0)throw Error('Project dependency secrets must be prepared by root');
  if(!repoRe.test(repositoryId)||!uuidRe.test(environmentId)||typeof mysqlEnabled!=='boolean'||typeof redisEnabled!=='boolean')throw Error('Invalid project dependency secret identity');
  if(mysqlEnabled)throw Error('Per-project MySQL secret preparation is deprecated; use shared MySQL project preparation');
@@ -524,8 +702,8 @@ export function prepareProjectDependencySecrets(repositoryId,environmentId,mysql
   if(!redisPasswordMatch)throw Error('Existing Redis ACL file does not match the isolated application-user policy');
   redisPassword=redisPasswordMatch[1];
   if(writeIfAbsent(path.join(redis,'redis-app-password'),redisPassword)!==redisPassword)throw Error('Existing Redis application credential does not match its protected ACL');
-  const redisConfig='bind 0.0.0.0\nprotected-mode yes\naclfile /run/secrets/redis-users.acl\ndir /data\nsave ""\nappendonly no\n';
-  if(writeIfAbsent(path.join(redis,'redis.conf'),redisConfig)!==redisConfig)throw Error('Existing Redis configuration does not match the approved ephemeral-cache policy');
+  const redisConfig='';
+  
  }
  writeIfAbsent(path.join(backupSecrets,'backup.key'),randomBytes(32).toString('base64url'));
  const backups=path.join(environment,'backups');
@@ -538,7 +716,7 @@ export function prepareProjectDependencySecrets(repositoryId,environmentId,mysql
  const runtimeEnv=[
   'APP_ENV=local','APP_DEBUG=true',`APP_KEY=base64:${appKey}`,'LOG_CHANNEL=stderr',
   ...(mysqlEnabled?['DB_CONNECTION=mysql','DB_HOST=127.0.0.1','DB_PORT=3306','DB_DATABASE=app','DB_USERNAME=app',`DB_PASSWORD=${appPassword}`]:[]),
-  `CACHE_STORE=${redisEnabled?'redis':'file'}`,'SESSION_DRIVER=file','QUEUE_CONNECTION=sync',
+  `CACHE_STORE=${redisEnabled?'redis':'file'}`,'SESSION_DRIVER=file','QUEUE_CONNECTION=database',
   ...(redisEnabled?['REDIS_CLIENT=phpredis','REDIS_HOST=127.0.0.1','REDIS_PASSWORD='+redisPassword,'REDIS_PORT=6379','REDIS_USERNAME=app']:[]),
  ].join('\n')+'\n';
  if(writeIfAbsent(path.join(application,'runtime.env'),runtimeEnv)!==runtimeEnv)throw Error('Existing project runtime configuration does not match its protected dependency credentials and profile selection');

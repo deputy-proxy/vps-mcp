@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, projectServiceCgroupTarget, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceRecoveryFailureRecord, projectServiceMountLayout, isLegacyProjectServiceMountLayout, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, hasExactlyOneCanonicalProjectServiceMountSource, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity, sharedProjectDatabaseRecordPath, safeError } from './vps-sandbox-runtime.mjs';
+import { assertWorkloadTypeMatch, buildContainerCreateArgs, expectedTaskWorkspacePath, parseRuntimeRequest, buildSandboxExecArgs, buildSandboxFilesystemScript, buildSandboxFilesystemArgs, parseSandboxDirectoryListing, decodeSandboxFile, assertTaskWorkspaceWritable, assertTaskSandboxWorkload, validateProjectServiceCgroupV2Limits, projectServiceCgroupTarget, parseHostProcessCgroupPath, boundedSandboxOutput, hasSandboxCapacity, isSandboxBusy, safeImage, reconcileSandboxOperationRecord, workspacePathsForStorageScan, workspaceMountRecoveryCandidates, durableLockKeys, isNewWorkOperation, normalizePodmanTimestamp, parseNetworkNamespaceCounters, parsePodmanInspectResult, projectServiceBootRecoveryAction, projectServiceRecoveryFailureRecord, projectServiceMountLayout, isLegacyProjectServiceMountLayout, isLegacyProjectRuntimeEnvMountContract, assertProjectServiceStartable, projectDependencyBootRecoveryAction, projectServiceMissingWorkloadReconciliationAllowed, buildPodmanEnvironment, buildPodmanInvocation, projectServiceHealthProbeCommand, waitForProjectServiceHealth, configuredProjectEnvironmentRoots, expectedProjectServiceMountSources, hasExactlyOneCanonicalProjectServiceMountSource, validateProjectServiceContainerMounts, validateProjectServiceContainerSecurity, sharedProjectDatabaseRecordPath, safeError } from './vps-sandbox-runtime.mjs';
 import { resourceReservationMatches } from './resource-governance.mjs';
 import { projectPodName } from './project-pod.mjs';
 import { projectDependencyWorkloadId } from './project-dependency.mjs';
@@ -28,7 +28,7 @@ describe('Podman subprocess environment', () => {
   it('launches every Podman operation inside the vps-sandbox user manager scope', () => {
     expect(buildPodmanInvocation(['exec', 'container-id', 'mysqladmin', 'ping'])).toEqual({
       command: '/usr/bin/systemd-run',
-      args: ['--user', '--scope', '--quiet', '--', '/usr/bin/podman', '--cgroup-manager=cgroupfs', 'exec', 'container-id', 'mysqladmin', 'ping'],
+      args: ['--user', '--scope', '--quiet', '--', '/usr/bin/podman', '--cgroup-manager=systemd', 'exec', 'container-id', 'mysqladmin', 'ping'],
     });
   });
 
@@ -81,20 +81,31 @@ describe('project-service container mount contract', () => {
   const root = '/var/lib/vps-sandbox-mounts/projects/repo/workload';
   const mounts = { release: `${root}/release`, storage: `${root}/storage`, cache: `${root}/cache`, logs: `${root}/logs`, runtimeConfig: `${root}/runtime-config`, runtimeEnv: `${root}/runtime-config/runtime.env` };
   const inspected = { Mounts: [
-    { Type: 'bind', Source: mounts.release, Destination: '/app', RW: false },
-    { Type: 'bind', Source: mounts.storage, Destination: '/app/storage', RW: true },
-    { Type: 'bind', Source: mounts.cache, Destination: '/app/bootstrap/cache', RW: true },
-    { Type: 'bind', Source: mounts.logs, Destination: '/app/storage/logs', RW: true },
-    { Type: 'bind', Source: mounts.runtimeEnv, Destination: '/app/.env', RW: false },
+    { Type: 'bind', Source: mounts.release, Destination: '/app', RW: true, Options: ['nosuid', 'nodev', 'rbind'] },
+    { Type: 'bind', Source: mounts.storage, Destination: '/app/storage', RW: true, Options: ['nosuid', 'nodev', 'rbind'] },
+    { Type: 'bind', Source: mounts.cache, Destination: '/app/bootstrap/cache', RW: true, Options: ['nosuid', 'nodev', 'rbind'] },
+    { Type: 'bind', Source: mounts.logs, Destination: '/app/storage/logs', RW: true, Options: ['nosuid', 'nodev', 'rbind'] },
+    { Type: 'bind', Source: mounts.runtimeEnv, Destination: '/tmp/vps-mcp-runtime.env', RW: false, Options: ['nosuid', 'nodev', 'rbind'] },
   ] };
-  it('accepts only the canonical read-only release and runtime config plus writable data mounts', () => {
+  it('accepts the writable parent bind while preserving ACL-enforced release immutability', () => {
     expect(validateProjectServiceContainerMounts(inspected, mounts)).toEqual({ verified: true, count: 5 });
+  });
+  it('rejects a read-only parent bind because OCI cannot prepare nested writable mountpoints', () => {
+    const unsafe = { Mounts: inspected.Mounts.map((mount) => mount.Destination === '/app' ? { ...mount, RW: false } : mount) };
+    expect(() => validateProjectServiceContainerMounts(unsafe, mounts)).toThrow('read/write contract');
+  });
+
+  it('recognizes only the exact stopped-container legacy runtime environment mount layout', () => {
+    const legacy = { Mounts: inspected.Mounts.map((mount) => mount.Destination === '/app' ? { ...mount, RW: false } : mount.Destination === '/tmp/vps-mcp-runtime.env' ? { ...mount, Destination: '/app/.env' } : mount) };
+    expect(isLegacyProjectRuntimeEnvMountContract(legacy, mounts)).toBe(true);
+    expect(isLegacyProjectRuntimeEnvMountContract({ Mounts: [...legacy.Mounts, { Type: 'bind', Source: '/etc/shadow', Destination: '/run/shadow', RW: false, Options: ['nosuid', 'nodev', 'rbind'] }] }, mounts)).toBe(false);
+    expect(isLegacyProjectRuntimeEnvMountContract({ Mounts: legacy.Mounts.map((mount) => mount.Destination === '/app/.env' ? { ...mount, RW: true, Options: ['nosuid', 'nodev', 'rbind'] } : mount) }, mounts)).toBe(false);
   });
   it('accepts only a read-only shared MySQL Unix-socket directory mount when declared', () => {
     const shared = { ...mounts, mysqlSocket: `${root}/mysql-socket` };
-    const value = { Mounts: [...inspected.Mounts, { Type: 'bind', Source: shared.mysqlSocket, Destination: '/run/mysql', RW: false }] };
+    const value = { Mounts: [...inspected.Mounts, { Type: 'bind', Source: shared.mysqlSocket, Destination: '/run/mysql', RW: false, Options: ['nosuid', 'nodev', 'rbind'] }] };
     expect(validateProjectServiceContainerMounts(value, shared)).toEqual({ verified: true, count: 6 });
-    expect(() => validateProjectServiceContainerMounts({ Mounts: [...inspected.Mounts, { Type: 'bind', Source: shared.mysqlSocket, Destination: '/run/mysql', RW: true }] }, shared)).toThrow('read/write contract');
+    expect(() => validateProjectServiceContainerMounts({ Mounts: [...inspected.Mounts, { Type: 'bind', Source: shared.mysqlSocket, Destination: '/run/mysql', RW: true, Options: ['nosuid', 'nodev', 'rbind'] }] }, shared)).toThrow('read/write contract');
   });
 
   it('accepts the exact four-mount legacy layout without inventing a runtime config mount', () => {
@@ -108,8 +119,8 @@ describe('project-service container mount contract', () => {
     expect(() => validateProjectServiceContainerMounts({ Mounts: inspected.Mounts }, legacy)).toThrow('unexpected');
   });
   it('rejects unexpected host mounts and writable application configuration', () => {
-    expect(() => validateProjectServiceContainerMounts({ Mounts: [...inspected.Mounts, { Type: 'bind', Source: '/etc/shadow', Destination: '/run/shadow', RW: false }] }, mounts)).toThrow('unexpected host bind mount');
-    expect(() => validateProjectServiceContainerMounts({ Mounts: inspected.Mounts.map((mount) => mount.Destination === '/app/.env' ? { ...mount, RW: true } : mount) }, mounts)).toThrow('canonical read/write contract');
+    expect(() => validateProjectServiceContainerMounts({ Mounts: [...inspected.Mounts, { Type: 'bind', Source: '/etc/shadow', Destination: '/run/shadow', RW: false, Options: ['nosuid', 'nodev', 'rbind'] }] }, mounts)).toThrow('unexpected host bind mount');
+    expect(() => validateProjectServiceContainerMounts({ Mounts: inspected.Mounts.map((mount) => mount.Destination === '/tmp/vps-mcp-runtime.env' ? { ...mount, RW: true, Options: ['nosuid', 'nodev', 'rbind'] } : mount) }, mounts)).toThrow('canonical read/write contract');
   });
 });
 
@@ -232,6 +243,18 @@ describe('project-service recovery failure quarantine', () => {
   });
 });
 
+describe('unknown project-service workload removal', () => {
+  it('only removes an unknown workload after proving its container identity is absent', async () => {
+    const source = await fs.readFile(new URL('./vps-sandbox-runtime.mjs', import.meta.url), 'utf8');
+    const remove = source.slice(source.indexOf('async function removeProjectServiceWorkload'), source.indexOf('async function mutate'));
+    expect(remove).toContain("if (record.status === 'unknown')");
+    expect(remove).toContain('projectServiceMissingWorkloadReconciliationAllowed(record, runtimeId, containers, namedContainerExists)');
+    expect(remove).toContain("status: 'removed', runtimeId: null");
+    expect(remove).toContain('await releaseProjectServiceMounts(removed)');
+    expect(remove).toContain('persistentProjectDataPreserved: true');
+  });
+});
+
 describe('explicit project-service missing-record reconciliation', () => {
   const record = { id: '134e5321-b4d7-4d4f-be92-ce56a984adaa', workloadType: 'project-service', status: 'unknown' };
   it('allows reconciliation only for an unknown project service with no runtime identity or matching container', () => {
@@ -273,6 +296,19 @@ describe('dashboard runtime metric parsers', () => {
     ].join(String.fromCharCode(10));
     expect(parseNetworkNamespaceCounters(sample)).toEqual({ rxBytes: 2000, txBytes: 4000 });
     expect(parseNetworkNamespaceCounters('bad')).toBeNull();
+  });
+});
+
+describe('host process cgroup path parsing', () => {
+  it('extracts the unified cgroup v2 path from procfs', () => {
+    expect(parseHostProcessCgroupPath('2:cpu,cpuacct:/legacy\n0::/user.slice/user-995.slice/example.scope/container\n'))
+      .toBe('/user.slice/user-995.slice/example.scope/container');
+  });
+
+  it('rejects missing, duplicate and traversal cgroup paths', () => {
+    expect(parseHostProcessCgroupPath('2:cpu:/legacy\n')).toBeNull();
+    expect(parseHostProcessCgroupPath('0::/safe\n0::/other\n')).toBeNull();
+    expect(parseHostProcessCgroupPath('0::/user.slice/../etc\n')).toBeNull();
   });
 });
 
@@ -328,16 +364,7 @@ describe('rootless workload runtime request validation', () => {
     { operation: 'image.inspect', image: `docker.io/library/node@sha256:${'a'.repeat(64)}` },
     { operation: 'container.list' },
     { operation: 'dashboard.inventory' },
-    { operation: 'project-dependency.prepare-secrets', repositoryId: 'deputy-proxy-vps-mcp', environmentId: '134e5321-b4d7-4d4f-be92-ce56a984adaa', mysqlEnabled: false, redisEnabled: true },
-    {
-      operation: 'project-dependency.create',
-      workloadId: projectDependencyWorkloadId('134e5321-b4d7-4d4f-be92-ce56a984adaa', 'redis'),
-      environmentId: '134e5321-b4d7-4d4f-be92-ce56a984adaa', repositoryId: 'deputy-proxy-vps-mcp', dependency: 'redis',
-      image: 'dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae',
-      resources: { cpuMilli: 200, memoryMiB: 256, pids: 64, diskMiB: 1024 },
-      reservationResources: { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 },
-      restartPolicy: 'no', podName: projectPodName('deputy-proxy-vps-mcp'),
-    },
+    { operation: 'project-dependency.prepare-secrets', repositoryId: 'deputy-proxy-vps-mcp', environmentId: '134e5321-b4d7-4d4f-be92-ce56a984adaa', mysqlEnabled: false, redisEnabled: false },
     { operation: 'project-dependency.inspect', workloadId: projectDependencyWorkloadId('134e5321-b4d7-4d4f-be92-ce56a984adaa', 'mysql') },
     { operation: 'project-dependency.start', workloadId: projectDependencyWorkloadId('134e5321-b4d7-4d4f-be92-ce56a984adaa', 'mysql') },
     { operation: 'project-dependency.stop', workloadId: projectDependencyWorkloadId('134e5321-b4d7-4d4f-be92-ce56a984adaa', 'mysql') },
@@ -352,7 +379,7 @@ describe('rootless workload runtime request validation', () => {
     {
       operation: 'project-backup.restore', repositoryId: 'deputy-proxy-vps-mcp',
       environmentId: '134e5321-b4d7-4d4f-be92-ce56a984adaa', profileId: 'laravel-php', profileVersion: 4,
-      applicationWorkloadId: '334e5321-b4d7-4d4f-be92-ce56a984adaa', enabledDependencies: ['mysql', 'redis'],
+      applicationWorkloadId: '334e5321-b4d7-4d4f-be92-ce56a984adaa', enabledDependencies: ['mysql'],
       backupId: '234e5321-b4d7-4d4f-be92-ce56a984adaa', confirm: true,
     },
     { operation: 'container.inspect', workloadId: '134e5321-b4d7-4d4f-be92-ce56a984adaa' },
@@ -375,9 +402,9 @@ describe('rootless workload runtime request validation', () => {
     const image = 'ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:' + 'a'.repeat(64);
     const previous = process.env.VPS_SANDBOX_ALLOWED_IMAGES;
     process.env.VPS_SANDBOX_ALLOWED_IMAGES = image;
-    const create = { operation: 'project-service.create', workloadId: id, environmentId: id, profileId: 'laravel-php', profileVersion: 5, dependencies: [{ name: 'mysql', serviceId: 'shared-mysql-v1', image: 'dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1', resources: { cpuMilli: 0, memoryMiB: 0, pids: 0, diskMiB: 0 }, scope: 'shared', credentialMode: 'project-database-user', isolation: 'shared-service-unix-socket', databaseQuotaMiB: 1536, maxConnections: 12 }], repositoryId: 'deputy-proxy-vps-mcp', releaseId: id, image, resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, reservationResources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, restartPolicy: 'no', command: ['--nodaemonize'] };
+    const create = { operation: 'project-service.create', workloadId: id, environmentId: id, profileId: 'laravel-php', profileVersion: 6, dependencies: [{ name: 'mysql', serviceId: 'shared-mysql-v1', image: 'dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1', resources: { cpuMilli: 0, memoryMiB: 0, pids: 0, diskMiB: 0 }, scope: 'shared', credentialMode: 'project-database-user', isolation: 'shared-service-unix-socket', databaseQuotaMiB: 1536, maxConnections: 12 }], repositoryId: 'deputy-proxy-vps-mcp', releaseId: id, image, resources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, reservationResources: { cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 }, restartPolicy: 'no', command: ['--nodaemonize'] };
     expect(parseRuntimeRequest(JSON.stringify(create))).toEqual(create);
-    expect(() => parseRuntimeRequest(JSON.stringify({ ...create, profileVersion: 4 }))).toThrow('laravel-php@5');
+    expect(() => parseRuntimeRequest(JSON.stringify({ ...create, profileVersion: 5 }))).toThrow('laravel-php@6');
     expect(() => parseRuntimeRequest(JSON.stringify({ ...create, dependencies: [{ name: 'mysql', workloadId: id }] }))).toThrow('shared MySQL');
     expect(() => parseRuntimeRequest(JSON.stringify({ operation: 'project-dependency.create', workloadId: id, environmentId: id, repositoryId: 'deputy-proxy-vps-mcp', dependency: 'mysql', image, resources: { cpuMilli: 500, memoryMiB: 768, pids: 128, diskMiB: 10240 }, reservationResources: { cpuMilli: 1000, memoryMiB: 1792, pids: 256, diskMiB: 20480 }, restartPolicy: 'no', podName: 'vps-project-' + 'a'.repeat(20) }))).toThrow('Per-project MySQL');
     expect(() => parseRuntimeRequest(JSON.stringify({ ...create, reservationResources: { cpuMilli: 1200, memoryMiB: 2048, pids: 320 } }))).toThrow('Aggregate project reservation must define all four resource dimensions');
@@ -426,6 +453,8 @@ describe('rootless workload runtime request validation', () => {
   it('derives task workspace mounts from the registered repository/worktree identity', () => {
     expect(expectedTaskWorkspacePath('/var/lib/vps-mcp/task-workspaces/worktrees', 'deputy-proxy-vps-mcp', '134e5321-b4d7-4d4f-be92-ce56a984adaa'))
       .toBe('/var/lib/vps-mcp/task-workspaces/worktrees/deputy-proxy-vps-mcp/134e5321-b4d7-4d4f-be92-ce56a984adaa');
+    expect(expectedTaskWorkspacePath('/var/lib/vps-mcp-development/task-workspaces/worktrees', 'deputy-proxy-vps-mcp', '134e5321-b4d7-4d4f-be92-ce56a984adaa'))
+      .toBe('/var/lib/vps-mcp-development/task-workspaces/worktrees/deputy-proxy-vps-mcp/134e5321-b4d7-4d4f-be92-ce56a984adaa');
     expect(() => expectedTaskWorkspacePath('/var/lib/vps-mcp/task-workspaces', 'repo', '134e5321-b4d7-4d4f-be92-ce56a984adaa')).toThrow('not approved');
     expect(() => expectedTaskWorkspacePath('/srv/vps-mcp-workspaces', '../etc', '134e5321-b4d7-4d4f-be92-ce56a984adaa')).toThrow('Invalid repository ID');
   });
@@ -584,10 +613,10 @@ describe('rootless workload runtime request validation', () => {
       reservationResources: { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 },
       restartPolicy: 'no', podName: projectPodName('deputy-proxy-vps-mcp'),
     };
-    expect(() => parseRuntimeRequest(JSON.stringify({ ...base, image: 'mysql:8' }))).toThrow('sha256 digest');
-    expect(() => parseRuntimeRequest(JSON.stringify({ ...base, workloadId: '234e5321-b4d7-4d4f-be92-ce56a984adaa' }))).toThrow('does not match');
-    expect(() => parseRuntimeRequest(JSON.stringify({ ...base, resources: { ...base.resources, cpuMilli: 500 } }))).toThrow('exceeds aggregate');
-    expect(() => parseRuntimeRequest(JSON.stringify({ operation: 'project-dependency.prepare-secrets', repositoryId: 'deputy-proxy-vps-mcp', environmentId, mysqlEnabled: 'true', redisEnabled: true }))).toThrow('booleans');
+    expect(() => parseRuntimeRequest(JSON.stringify({ ...base, image: 'mysql:8' }))).toThrow('Redis project dependency workloads are no longer provisioned');
+    expect(() => parseRuntimeRequest(JSON.stringify({ ...base, workloadId: '234e5321-b4d7-4d4f-be92-ce56a984adaa' }))).toThrow('Redis project dependency workloads are no longer provisioned');
+    expect(() => parseRuntimeRequest(JSON.stringify({ ...base, resources: { ...base.resources, cpuMilli: 500 } }))).toThrow('Redis project dependency workloads are no longer provisioned');
+    expect(() => parseRuntimeRequest(JSON.stringify({ operation: 'project-dependency.prepare-secrets', repositoryId: 'deputy-proxy-vps-mcp', environmentId, mysqlEnabled: 'true', redisEnabled: true }))).toThrow('Redis is not part of the development/staging baseline');
   });
 
   it('rejects unknown operations and extra request properties', () => {
@@ -668,7 +697,7 @@ describe('rootless workload lifecycle isolation', () => {
       executionMount: { path: '/var/lib/vps-sandbox/execution-logs/134e5321-b4d7-4d4f-be92-ce56a984adaa', destination: '/run/vps-mcp-executions' },
     });
     expect(args).toContain('--cgroup-parent');
-    expect(args).toContain(`/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp`);
+    expect(args).toContain('vps-sandbox-workloads.slice');
     expect(args).toContain('--network=none');
     expect(args).toContain('--http-proxy=false');
     expect(args.some((arg) => arg.startsWith('HTTP_PROXY='))).toBe(false);
@@ -745,10 +774,11 @@ describe('rootless workload lifecycle isolation', () => {
     expect(args).toContain('io.cr8or.vps-mcp.release=234e5321-b4d7-4d4f-be92-ce56a984adaa');
     expect(args).toContain('--user');
     expect(args).toContain('10001:10001');
-    expect(args).toContain('type=bind,src=' + base + '/release,dst=/app,ro,nosuid,nodev');
+    expect(args).toContain('type=bind,src=' + base + '/release,dst=/app,rw,nosuid,nodev');
     expect(args).toContain('type=bind,src=' + base + '/storage,dst=/app/storage,rw,nosuid,nodev');
     expect(args).toContain('type=bind,src=' + base + '/cache,dst=/app/bootstrap/cache,rw,nosuid,nodev');
     expect(args).toContain('type=bind,src=' + base + '/logs,dst=/app/storage/logs,rw,nosuid,nodev');
+    expect(args).toContain('type=bind,src=' + base + '/runtime.env,dst=/tmp/vps-mcp-runtime.env,ro,nosuid,nodev');
     // The dedicated logs bind intentionally overlays the storage bind. Keep
     // the parent mount first so the nested target exists before Podman applies it.
     const storageMountIndex = args.indexOf('type=bind,src=' + base + '/storage,dst=/app/storage,rw,nosuid,nodev');
@@ -876,6 +906,50 @@ describe('multi-root project-service mount verification', () => {
 });
 
 
+describe('Redis dependency startup authentication', () => {
+  it('creates the project ACL over stdin before accepting authenticated health', async () => {
+    const source = await fs.readFile(new URL('./vps-sandbox-runtime.mjs', import.meta.url), 'utf8');
+    const helper = source.slice(source.indexOf('async function configureRedisAcl'), source.indexOf('async function projectDependencyHealth'));
+    expect(helper).toContain("ACL SETUSER default off");
+    expect(helper).toContain("ACL SETUSER app reset on >");
+    expect(helper).toContain("runPodmanWithInput(['exec', '-i', runtimeId, 'redis-cli']");
+    expect(helper).toContain("split('\\n')");
+    const health = source.slice(source.indexOf('async function projectDependencyHealth'), source.indexOf('async function createProjectDependencyWorkload'));
+    expect(health.indexOf('configureRedisAcl(record, runtimeId)')).toBeLessThan(health.indexOf("runAuthenticatedRedisCommand(record, runtimeId, 'PING', 'PONG')"));
+  });
+});
+
+describe('project pod removal with remaining managed members', () => {
+  it('keeps the pod namespace while other active project workloads remain and requires durable identity matches', async () => {
+    const source = await fs.readFile(new URL('./vps-sandbox-runtime.mjs', import.meta.url), 'utf8');
+    const removal = source.slice(source.indexOf('async function removeProjectPodIfEmpty'), source.indexOf('async function prepareSharedMysqlServiceSecrets'));
+    expect(removal).toContain('if (members.length > 0)');
+    expect(removal).toContain('await assertProjectPodMembersHaveDurableRecords(repositoryId, members)');
+    expect(removal).toContain('remainingWorkloadCount: members.length');
+    const accounting = source.slice(source.indexOf('async function assertProjectPodMembersHaveDurableRecords'), source.indexOf('async function removeProjectPodIfEmpty'));
+    expect(accounting).toContain("record.status !== 'removed'");
+    expect(accounting).toContain('record.workloadType === container.workloadType');
+    expect(accounting).toContain('record.dependency === container.dependency');
+    expect(accounting).toContain('record.releaseId === container.releaseId');
+  });
+
+  it('records a dependency as removed before evaluating whether its shared project pod is empty', async () => {
+    const source = await fs.readFile(new URL('./vps-sandbox-runtime.mjs', import.meta.url), 'utf8');
+    const removal = source.slice(source.indexOf('async function removeProjectDependencyWorkload'), source.indexOf('export function projectDependencyBootRecoveryAction'));
+    expect(removal.indexOf('await writeRecord(removed)')).toBeLessThan(removal.indexOf('await removeProjectPodIfEmpty(record.repositoryId)'));
+  });
+});
+
+describe('project dependency stop identity validation', () => {
+  it('validates a project dependency against its own pod instead of the shared MySQL service identity', async () => {
+    const source = await fs.readFile(new URL('./vps-sandbox-runtime.mjs', import.meta.url), 'utf8');
+    const stop = source.slice(source.indexOf('async function stopProjectDependencyWorkload'), source.indexOf('async function removeProjectDependencyWorkload'));
+    expect(stop).toContain('await verifyProjectDependency(record, runtimeId)');
+    expect(stop).not.toContain('verifySharedMySqlContainer');
+    expect(stop).toContain('Project dependency runtime container is missing');
+  });
+});
+
 describe('project dependency boot recovery policy', () => {
   const dependency = { workloadType: 'project-dependency', status: 'running', desiredState: 'running' };
   it.each([
@@ -895,6 +969,11 @@ describe('project dependency boot recovery policy', () => {
   it('does not restart a legacy per-project MySQL dependency during boot recovery', () => {
     expect(projectDependencyBootRecoveryAction({ ...dependency, dependency: 'mysql' }, 'exited', 'running')).toBe('operator-review');
     expect(projectDependencyBootRecoveryAction({ ...dependency, dependency: 'mysql' }, 'running', 'stopped')).toBe('stop');
+  });
+  it('stops legacy Redis workloads and never restarts them during boot recovery', () => {
+    expect(projectDependencyBootRecoveryAction({ ...dependency, dependency: 'redis' }, 'running', 'running')).toBe('stop');
+    expect(projectDependencyBootRecoveryAction({ ...dependency, dependency: 'redis' }, 'exited', 'running')).toBe('skip');
+    expect(projectDependencyBootRecoveryAction({ ...dependency, dependency: 'redis' }, 'missing', 'running')).toBe('operator-review');
   });
 });
 

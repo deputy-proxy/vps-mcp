@@ -69,7 +69,7 @@ function probeUserNamespace() {
   // unshare may be restricted by Ubuntu's AppArmor unprivileged_userns
   // transition even when Podman's dedicated AppArmor profile permits it.
   const output = command('podman', [
-    '--cgroup-manager=cgroupfs',
+    '--cgroup-manager=systemd',
     'unshare',
     'sh',
     '-c',
@@ -130,11 +130,11 @@ export function collectSnapshot() {
     hostControlGroup && /^\/system\.slice\/vps-sandboxctl-[a-z]+-[0-9]+\.service$/.test(hostControlGroup)
   );
   const sandboxUid = command('id', ['-u', RUNTIME_USER]);
-  const workloadSlice = 'vps.slice';
+  const workloadSlice = 'vps-sandbox-workloads.slice';
   const workloadControlGroup = command('systemctl', ['--user', 'show', workloadSlice, '--property=ControlGroup', '--value']);
   const workloadActiveState = command('systemctl', ['--user', 'show', workloadSlice, '--property=ActiveState', '--value']);
   const expectedWorkloadControlGroup = sandboxUid
-    ? `/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service/${workloadSlice}`
+    ? `/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service/vps.slice/vps-sandbox.slice/${workloadSlice}`
     : null;
   const workloadCgroup = workloadControlGroup && workloadControlGroup === expectedWorkloadControlGroup
     ? `/sys/fs/cgroup${workloadControlGroup}` : null;
@@ -145,10 +145,10 @@ export function collectSnapshot() {
     ? `/sys/fs/cgroup/user.slice/user-${sandboxUid}.slice/user@${sandboxUid}.service` : null;
   const userManagerControllers = userManagerCgroup
     ? (read(`${userManagerCgroup}/cgroup.subtree_control`) ?? '').split(/\s+/).filter(Boolean) : [];
-  const workloadChildControllers = workloadCgroup
-    ? (read(`${workloadCgroup}/cgroup.subtree_control`) ?? '').split(/\s+/).filter(Boolean) : [];
+  // systemd enables controllers for transient container scopes when their
+  // resource properties are applied. An empty subtree_control on an idle
+  // workload slice is therefore expected and must not block preflight.
   const managerDelegatesControllers = requiredControllers.every((controller) => userManagerControllers.includes(controller));
-  const workloadDelegatesControllers = requiredControllers.every((controller) => workloadChildControllers.includes(controller));
   const effectiveCpuMax = workloadCgroup ? read(`${workloadCgroup}/cpu.max`) : null;
   const effectiveMemoryMax = workloadCgroup ? read(`${workloadCgroup}/memory.max`) : null;
   const effectivePidsMax = workloadCgroup ? read(`${workloadCgroup}/pids.max`) : null;
@@ -158,7 +158,7 @@ export function collectSnapshot() {
   const finitePidsLimit = Boolean(effectivePidsMax && /^\d+$/.test(effectivePidsMax) && Number(effectivePidsMax) > 0);
   const workloadSliceReady = workloadActiveState === 'active' && Boolean(workloadCgroup)
     && requiredControllers.every((controller) => workloadControllers.includes(controller))
-    && managerDelegatesControllers && workloadDelegatesControllers && finiteCpuLimit && finiteMemoryLimit && finitePidsLimit;
+    && managerDelegatesControllers && finiteCpuLimit && finiteMemoryLimit && finitePidsLimit;
   const cgroupDelegation = unitIdentityValid && workloadSliceReady;
 
   return {
@@ -166,7 +166,7 @@ export function collectSnapshot() {
     executionUser,
     cgroup: command('stat', ['-fc', '%T', '/sys/fs/cgroup']),
     cgroupDelegation,
-    cgroupDelegationDetail: `diagnostic unit=${hostControlGroup ?? 'unavailable'}; unit identity valid=${unitIdentityValid}; workload slice=${workloadControlGroup ?? 'unavailable'}; active=${workloadActiveState}; controllers=${workloadControllers.join(' ') || 'unavailable'}; user-manager delegation=${managerDelegatesControllers}; workload child controllers=${workloadDelegatesControllers}; cpu.max=${effectiveCpuMax ?? 'unavailable'}; memory.max=${effectiveMemoryMax ?? 'unavailable'}; pids.max=${effectivePidsMax ?? 'unavailable'}`,
+    cgroupDelegationDetail: `diagnostic unit=${hostControlGroup ?? 'unavailable'}; unit identity valid=${unitIdentityValid}; workload slice=${workloadControlGroup ?? 'unavailable'}; active=${workloadActiveState}; controllers=${workloadControllers.join(' ') || 'unavailable'}; user-manager delegation=${managerDelegatesControllers}; idle workload subtree controllers are enabled on demand by systemd; cpu.max=${effectiveCpuMax ?? 'unavailable'}; memory.max=${effectiveMemoryMax ?? 'unavailable'}; pids.max=${effectivePidsMax ?? 'unavailable'}`,
     userNamespace: userns.ok,
     userNamespaceDetail: userns.detail,
     subuid,

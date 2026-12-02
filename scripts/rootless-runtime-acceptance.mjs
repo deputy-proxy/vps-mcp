@@ -11,9 +11,9 @@ import {
 } from './project-dependency.mjs';
 
 const PODMAN = '/usr/bin/podman';
-const IMAGE = 'docker.io/library/alpine:3.21';
+const IMAGE = 'docker.io/library/alpine@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63';
 const CGROUP_PARENT = process.env.VPS_SANDBOXCTL_CGROUP ?? '';
-const EXPECTED_CGROUP_PARENT = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-mcp`;
+const EXPECTED_CGROUP_PARENT = 'vps-sandbox-workloads.slice';
 const checks = [];
 const add = (id, ok, detail) => {
   checks.push({ id, status: ok ? 'pass' : 'fail', detail });
@@ -24,7 +24,7 @@ const skip = (id, detail) => {
   console.log(`SKIP  ${id}: ${detail}`);
 };
 function run(args, options = {}) {
-  return execFileSync(PODMAN, ['--cgroup-manager=cgroupfs', ...args], {
+  return execFileSync(PODMAN, ['--cgroup-manager=systemd', ...args], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, ...options,
   }).trim();
 }
@@ -33,7 +33,7 @@ function inspect(name) {
 }
 function inspectPod(name) { return JSON.parse(run(['pod', 'inspect', name]))[0]; }
 function runInput(args, input) {
-  return execFileSync(PODMAN, ['--cgroup-manager=cgroupfs', ...args], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], timeout: 120_000 }).trim();
+  return execFileSync(PODMAN, ['--cgroup-manager=systemd', ...args], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], timeout: 120_000 }).trim();
 }
 function runInputResult(args, input) {
   try { return { exitCode: 0, stdout: runInput(args, input), stderr: '' }; }
@@ -83,7 +83,7 @@ function isInDedicatedWorkloadSlice(container) {
   const cgroupPath = container?.State?.CgroupPath ?? container?.CgroupPath;
   if (typeof cgroupPath !== 'string' || cgroupPath.length === 0) return false;
   const normalized = cgroupPath.startsWith('/') ? cgroupPath : `/${cgroupPath}`;
-  const expected = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/`;
+  const expected = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/vps.slice/vps-sandbox.slice/vps-sandbox-workloads.slice/`;
   return normalized.startsWith(expected);
 }
 function projectDependencyAcceptance(taskContainerName) {
@@ -150,20 +150,15 @@ function projectDependencyAcceptance(taskContainerName) {
     `found ${mysqlDependencyContainers.length} per-project MySQL container(s); expected zero`);
   const depsA = projectDependencies.filter((record) => record.environmentId === projectA.environmentId);
   const depsB = projectDependencies.filter((record) => record.environmentId === projectB.environmentId);
-  const redisA = depsA.find((record) => record.dependency === 'redis');
-  const redisB = depsB.find((record) => record.dependency === 'redis');
-  const projectHasSharedMysql = (project) => Array.isArray(project.dependencies)
-    && project.dependencies.some((dependency) => dependency.name === 'mysql' && dependency.serviceId === SHARED_MYSQL_SERVICE.id && dependency.workloadId === undefined);
-  add('both-projects-use-shared-mysql', projectHasSharedMysql(projectA) && projectHasSharedMysql(projectB),
-    'both project-service records reference the same VPS-level MySQL service identity');
-  add('redis-enabled-disabled-split', !redisA && Boolean(redisB)
+  add('no-redis-dependencies', !depsA.some((record) => record.dependency === 'redis')
+    && !depsB.some((record) => record.dependency === 'redis')
     && !projectA.dependencies.some((dependency) => dependency.name === 'redis')
-    && projectB.dependencies.some((dependency) => dependency.name === 'redis'),
-    'project A has Redis disabled and project B has an independently managed Redis workload');
+    && !projectB.dependencies.some((dependency) => dependency.name === 'redis'),
+    'neither project declares or runs a Redis dependency');
   const vector = (actual, expected) => actual && ['cpuMilli','memoryMiB','pids','diskMiB'].every((key) => actual[key] === expected[key]);
-  add('optional-redis-resource-accounting', vector(projectA.reservationResources, { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 })
-    && vector(projectB.reservationResources, { cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 }),
-    'Redis-disabled project A reserves only its app vector; Redis-enabled project B reserves the additional Redis vector');
+  add('mysql-only-resource-accounting', vector(projectA.reservationResources, { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 })
+    && vector(projectB.reservationResources, { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 }),
+    'both projects reserve only their application resource vector; no Redis resources are allocated');
 
   const podNameA = projectPodName(projectA.repositoryId);
   const podNameB = projectPodName(projectB.repositoryId);
@@ -173,11 +168,6 @@ function projectDependencyAcceptance(taskContainerName) {
   const podInfraB = inspect(podB.infraContainerId);
   add('project-pods-dedicated-workload-slice', isInDedicatedWorkloadSlice(podInfraA) && isInDedicatedWorkloadSlice(podInfraB),
     `project A=${podInfraA.State?.CgroupPath ?? 'unavailable'}; project B=${podInfraB.State?.CgroupPath ?? 'unavailable'}`);
-  const redisContainerB = redisB ? inspect(redisB.runtimeId) : null;
-  add('redis-only-in-project-b-pod', Boolean(redisContainerB)
-    && networkNamespace(redisContainerB) === networkNamespace(podInfraB)
-    && networkNamespace(redisContainerB) !== networkNamespace(podInfraA),
-    'project B Redis shares only project B pod network namespace and is not reachable from project A');
   add('distinct-project-pod-identities', podA.id !== podB.id && podA.name !== podB.name,
     `project A pod=${podA.name}; project B pod=${podB.name}`);
 
@@ -188,8 +178,7 @@ function projectDependencyAcceptance(taskContainerName) {
     'both isolated PHP-FPM workloads pass their in-container health probes');
   add('project-apps-dedicated-workload-slice', isInDedicatedWorkloadSlice(appA) && isInDedicatedWorkloadSlice(appB),
     `project A=${appA.State?.CgroupPath ?? 'unavailable'}; project B=${appB.State?.CgroupPath ?? 'unavailable'}`);
-  if (redisContainerB) add('project-redis-dedicated-workload-slice', isInDedicatedWorkloadSlice(redisContainerB),
-    `project B Redis=${redisContainerB.State?.CgroupPath ?? 'unavailable'}`);
+
   validateProjectPodMemberInspection(appA, podA);
   validateProjectPodMemberInspection(appB, podB);
   const appSecurity = (container, record) => container.Config?.Image === record.image
@@ -286,29 +275,15 @@ function projectDependencyAcceptance(taskContainerName) {
     && connectionsA === String(SHARED_MYSQL_SERVICE.projectMaxConnections) && connectionsB === String(SHARED_MYSQL_SERVICE.projectMaxConnections),
     'each application can write only its own schema; cross-project enumeration, reads and writes are denied, and each MySQL identity is capped at 12 connections');
 
-  const redisEnvA = optionalEnvValue(envA, 'REDIS_PASSWORD');
-  const redisEnvB = optionalEnvValue(envB, 'REDIS_PASSWORD');
-  const redisDeniedA = run(['exec', '--user', '10001:10001', projectA.runtimeId, 'php', '-r', "$s=@fsockopen('127.0.0.1',6379,$e,$m,2); if(is_resource($s)){exit(1);} echo 'redis=unavailable';"]) === 'redis=unavailable';
-  add('redis-disabled-project-has-no-access', redisEnvA === null && optionalEnvValue(envA, 'REDIS_HOST') === null
-    && envValue(envA, 'CACHE_STORE') === 'file' && redisDeniedA, 'project A receives no Redis credentials, host, listening endpoint or resource allocation');
-  if (redisB) {
-    const redisContainer = inspect(redisB.runtimeId);
-    validateProjectDependencyInspection(redisContainer, {
-      runtimeId: redisB.runtimeId, workloadId: redisB.id, repositoryId: redisB.repositoryId,
-      environmentId: redisB.environmentId, dependency: 'redis', image: redisB.image,
-      podId: podB.id, infraContainerId: podB.infraContainerId, restartPolicy: 'no', mounts: redisB.dependencyMounts,
-    });
-    const redisNamespaceIsPrivate = networkNamespace(redisContainer) === networkNamespace(inspect(podB.infraContainerId))
-      && unresolvedHost(projectA.runtimeId, String(redisContainer.Name).replace(/^\//, ''));
-    add('redis-network-isolation', redisNamespaceIsPrivate, 'Redis is reachable only inside project B pod; project A and task sandboxes cannot resolve it');
-    const redisScript = `$env=parse_ini_file('/app/.env',false,INI_SCANNER_RAW); $redis=new Redis(); $redis->connect('127.0.0.1',6379,2); if(!$redis->auth([$env['REDIS_USERNAME'],$env['REDIS_PASSWORD']])){exit(3);} $redis->set('acceptance:probe','project-b'); if($redis->get('acceptance:probe')!=='project-b'){exit(4);} echo 'redis=ok';`;
-    const redisResult = run(['exec', '--user', '10001:10001', projectB.runtimeId, 'php', '-r', redisScript]);
-    add('redis-enabled-project-authentication', Boolean(redisEnvB) && optionalEnvValue(envB, 'REDIS_HOST') === '127.0.0.1'
-      && envValue(envB, 'CACHE_STORE') === 'redis' && redisResult === 'redis=ok',
-    'project B authenticates to its private Redis workload with its own credentials');
-  } else {
-    add('redis-enabled-project-authentication', false, 'project B must have the optional Redis workload enabled for this acceptance case');
-  }
+  const redisConfigAbsent = [envA, envB].every((file) => optionalEnvValue(file, 'REDIS_PASSWORD') === null
+    && optionalEnvValue(file, 'REDIS_HOST') === null && optionalEnvValue(file, 'REDIS_PORT') === null);
+  const redisUnavailable = [projectA.runtimeId, projectB.runtimeId].every((runtimeId) =>
+    run(['exec', '--user', '10001:10001', runtimeId, 'php', '-r', "$s=@fsockopen('127.0.0.1',6379,$e,$m,2); if(is_resource($s)){exit(1);} echo 'unavailable';"]) === 'unavailable');
+  add('no-redis-runtime-configuration-or-listener', redisConfigAbsent && redisUnavailable
+    && ['file','database'].includes(envValue(envA, 'CACHE_STORE')) && ['file','database'].includes(envValue(envB, 'CACHE_STORE'))
+    && ['file','database'].includes(envValue(envA, 'SESSION_DRIVER')) && ['file','database'].includes(envValue(envB, 'SESSION_DRIVER'))
+    && envValue(envA, 'QUEUE_CONNECTION') === 'database' && envValue(envB, 'QUEUE_CONNECTION') === 'database',
+    'neither Laravel runtime receives Redis credentials or host settings; file/database cache and sessions plus database queues are configured, and no Redis endpoint listens');
 }
 
 function main() {
@@ -318,7 +293,7 @@ function main() {
   }
 
   if (CGROUP_PARENT !== EXPECTED_CGROUP_PARENT) {
-    console.error('Acceptance suite requires the fixed delegated cgroupfs workload parent.');
+    console.error('Acceptance suite requires the fixed systemd-managed vps-sandbox-workloads.slice parent.');
     process.exit(77);
   }
 

@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MYSQL_IMAGE="${1:?usage: project-dependency-smoke-test.sh MYSQL_IMAGE REDIS_IMAGE}"
-REDIS_IMAGE="${2:?usage: project-dependency-smoke-test.sh MYSQL_IMAGE REDIS_IMAGE}"
+MYSQL_IMAGE="${1:?usage: project-dependency-smoke-test.sh MYSQL_IMAGE}"
 TMP_DIR="$(mktemp -d)"
 MYSQL_NAME="vps-mcp-ci-mysql-$$"
-REDIS_NAME="vps-mcp-ci-redis-$$"
 cleanup() {
-  docker rm -f "$MYSQL_NAME" "$REDIS_NAME" >/dev/null 2>&1 || true
+  docker rm -f "$MYSQL_NAME" >/dev/null 2>&1 || true
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
@@ -25,11 +23,9 @@ chown_for_container() {
 
 mkdir -m 0700 \
   "$TMP_DIR/mysql-runtime-secrets" \
-  "$TMP_DIR/mysql-client-secrets" \
-  "$TMP_DIR/redis-runtime-secrets"
+  "$TMP_DIR/mysql-client-secrets"
 MYSQL_ROOT_PASSWORD="$(openssl rand -base64 36 | tr -d '\n')"
 MYSQL_APP_PASSWORD="$(openssl rand -base64 36 | tr -d '\n')"
-REDIS_APP_PASSWORD="$(openssl rand -base64 36 | tr -d '\n')"
 printf '%s\n' "$MYSQL_ROOT_PASSWORD" > "$TMP_DIR/mysql-runtime-secrets/mysql-root-password"
 cat > "$TMP_DIR/mysql-runtime-secrets/mysql-root.cnf" <<EOF_MYSQL_ROOT
 [client]
@@ -85,46 +81,5 @@ docker run --rm --network "container:$MYSQL_NAME" --read-only \
 printf '[client]\nuser=app\npassword=%s\nhost=127.0.0.1\nprotocol=TCP\n' "$MYSQL_APP_PASSWORD" \
   | docker exec -i "$MYSQL_NAME" mysql --defaults-extra-file=/dev/stdin -e 'SELECT 1' app >/dev/null
 
-cat > "$TMP_DIR/redis-runtime-secrets/redis-users.acl" <<EOF_REDIS_ACL
-user default off
-user app on >$REDIS_APP_PASSWORD ~* &* +@all
-EOF_REDIS_ACL
-cat > "$TMP_DIR/redis-runtime-secrets/redis.conf" <<'EOF_REDIS_CONF'
-bind 0.0.0.0
-protected-mode yes
-aclfile /run/secrets/redis-users.acl
-dir /data
-save ""
-appendonly no
-EOF_REDIS_CONF
-chmod 0440 "$TMP_DIR/redis-runtime-secrets/"*
-chown_for_container "$TMP_DIR/redis-runtime-secrets/"*
 
-docker run --detach --name "$REDIS_NAME" --network none --read-only \
-  --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 64 \
-  --memory 256m --cpus 0.2 \
-  --tmpfs /data:rw,nosuid,nodev,size=64m,uid=65532,gid=65532,mode=0700 \
-  --tmpfs /tmp:rw,nosuid,nodev,size=32m,uid=65532,gid=65532,mode=0700 \
-  --mount "type=bind,src=$TMP_DIR/redis-runtime-secrets/redis-users.acl,dst=/run/secrets/redis-users.acl,readonly" \
-  --mount "type=bind,src=$TMP_DIR/redis-runtime-secrets/redis.conf,dst=/run/secrets/redis.conf,readonly" \
-  "$REDIS_IMAGE" redis-server /run/secrets/redis.conf >/dev/null
-
-ready=false
-for _ in $(seq 1 45); do
-  if printf 'AUTH app %s\nPING\n' "$REDIS_APP_PASSWORD" \
-    | docker run --rm -i --network "container:$REDIS_NAME" --entrypoint redis-cli "$REDIS_IMAGE" 2>/dev/null \
-    | tail -n 1 | grep -qx PONG; then ready=true; break; fi
-  sleep 1
-done
-[[ "$ready" == true ]]
-unauthenticated_response="$(docker run --rm --network "container:$REDIS_NAME" --entrypoint redis-cli "$REDIS_IMAGE" ping 2>&1 || true)"
-if [[ "$unauthenticated_response" == "PONG" ]]; then
-  echo 'Redis accepted an unauthenticated command' >&2
-  exit 1
-fi
-if [[ "$unauthenticated_response" != *NOAUTH* ]]; then
-  echo "Redis returned an unexpected unauthenticated response: $unauthenticated_response" >&2
-  exit 1
-fi
-
-echo 'Project dependency image smoke tests passed.'
+echo 'Shared MySQL image smoke test passed.'

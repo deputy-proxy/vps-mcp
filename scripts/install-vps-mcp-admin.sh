@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 if [[ "${EUID}" -ne 0 ]]; then
-  echo "Run as root: sudo bash $0 --client-id <exact-client-id> [--subject <exact-user-subject>]" >&2
+  echo "Run as root: sudo bash $0 --environment development|production --client-id <exact-client-id> [--subject <exact-user-subject>]" >&2
   exit 2
 fi
 
@@ -11,14 +11,21 @@ REPO_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 LIBEXEC=/usr/local/libexec/vps-mcp
 SYSTEMD_DIR=/etc/systemd/system
 ENV_FILE=/etc/vps-mcp/vps-mcp.env
+BROKER_ENV_FILE=/etc/vps-mcp/admin-broker.env
 CLIENT_IDS=()
 SUBJECTS=()
+ENVIRONMENT=""
 
 while (($#)); do
   case "$1" in
     --client-id)
       (($# >= 2)) || { echo "--client-id requires a value" >&2; exit 2; }
       CLIENT_IDS+=("$2")
+      shift 2
+      ;;
+    --environment)
+      (($# >= 2)) || { echo "--environment requires development or production" >&2; exit 2; }
+      ENVIRONMENT="$2"
       shift 2
       ;;
     --subject)
@@ -30,6 +37,7 @@ while (($#)); do
   esac
 done
 
+[[ "$ENVIRONMENT" == "development" || "$ENVIRONMENT" == "production" ]] || { echo "--environment development|production is required" >&2; exit 2; }
 ((${#CLIENT_IDS[@]} == 1)) || { echo "Exactly one --client-id is required; use the exact value returned by admin.status" >&2; exit 2; }
 for client_id in "${CLIENT_IDS[@]}"; do
   [[ "$client_id" =~ ^[A-Za-z0-9._:/@_+-]+$ ]] || { echo "Invalid client ID characters: ${client_id}" >&2; exit 2; }
@@ -94,11 +102,24 @@ else
   chmod 0600 /var/log/vps-mcp/admin-execution.jsonl
 fi
 install -d -o root -g root -m 0755 /etc/vps-mcp
+BROKER_ENV_TMP="$(mktemp "${BROKER_ENV_FILE}.XXXXXX")"
+trap 'rm -f "$BROKER_ENV_TMP"' EXIT
+if [[ -f "$BROKER_ENV_FILE" ]]; then cp -a "$BROKER_ENV_FILE" "${BROKER_ENV_FILE}.pre-admin.$(date -u +%Y%m%dT%H%M%SZ)"; fi
+echo "VPS_MCP_ENVIRONMENT=$ENVIRONMENT" > "$BROKER_ENV_TMP"
+chown root:root "$BROKER_ENV_TMP"
+chmod 0600 "$BROKER_ENV_TMP"
+mv -f "$BROKER_ENV_TMP" "$BROKER_ENV_FILE"
+trap - EXIT
+chown root:root "$BROKER_ENV_FILE"
+chmod 0600 "$BROKER_ENV_FILE"
 systemctl daemon-reload
 systemctl restart vps-mcp.service
 systemctl enable --now vps-mcp-admin-broker.socket
+# Reload the already-running socket-activated process so it uses the new binary and environment.
+systemctl restart vps-mcp-admin-broker.service
 systemctl is-active --quiet vps-mcp.service
 systemctl is-active --quiet vps-mcp-admin-broker.socket
+systemctl is-active --quiet vps-mcp-admin-broker.service
 
 printf 'Installed root-owned VPS MCP admin broker.\n'
 printf 'Allowed MCP client ID: %s\n' "$CLIENT_ID_VALUE"

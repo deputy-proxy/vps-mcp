@@ -8,6 +8,7 @@ Type=simple
 User=root
 Group=root
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=/etc/vps-mcp/admin-broker.env
 ExecStart=/usr/bin/env node /usr/local/libexec/vps-mcp/vps-mcp-admin-broker.mjs
 Restart=on-failure
 RestartSec=2

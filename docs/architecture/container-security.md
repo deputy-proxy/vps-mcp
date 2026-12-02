@@ -66,6 +66,7 @@ Only administrator-approved workspace roots may be configured:
 
 - `/srv/vps-mcp-workspaces`
 - `/var/lib/vps-mcp/task-workspaces/worktrees`
+- `/var/lib/vps-mcp-development/task-workspaces/worktrees`
 
 The administrator must provision the chosen root and prove ownership/access boundaries before adding it to the runtime environment file.
 

@@ -7,7 +7,7 @@ This is the first immutable runtime image for the `laravel-php` project service 
 - Target platform: `linux/amd64` (the current VPS host architecture).
 - PHP: 8.4.28 with FPM and the Laravel extensions listed in `smoke-test.sh`.
 - Composer: 2.9.2.
-- Node.js: 22.23.0 and npm 12.2.3 (installed at an exact version to replace vulnerable npm-bundled dependencies).
+- Node.js: 22.23.0 and npm 12.2.3. npm’s bundled `tar` dependency is upgraded to 8.0.0 from an isolated temporary npm project to address CVE-2026-140252; this avoids resolving npm’s complete own dependency tree. The runtime smoke test verifies the patched version.
 - Default image user: UID/GID 10001 (`app`), never root.
 - FPM listens on TCP port 9000 and writes diagnostics to stderr.
 - Runtime containers must use a read-only root filesystem, no network by default, all capabilities dropped, `no-new-privileges`, bounded tmpfs, and explicit project-owned writable mounts.
@@ -59,3 +59,7 @@ Laravel v4 reuses this exact runtime image digest because its PHP-FPM contract i
 The separate `project-dependency-acceptance@1` profile is a deployable test-only contract, not a promotion of `laravel-php@4`. It is restricted in code to the two disposable repositories `deputy-proxy/vps-mcp-isolation-a` and `deputy-proxy/vps-mcp-isolation-b`. It enables only the pinned MySQL 8.4.13 dependency; Redis remains disabled. The PHP-FPM app uses a reduced resource vector, while MySQL retains the CI-validated 500m CPU, 768 MiB memory, 128 PID and 10 GiB disk limits. The aggregate reservation is sized for two concurrent acceptance workloads plus the rootless acceptance probe. The rootless acceptance suite selects only these exact repository identities and fails closed if another repository uses the test profile.
 
 This validates the image artifact for further review, not administrator approval of the digest or the profile for live provisioning. The profile remains `definition-only` until a disposable registered repository demonstrates broker-staged release/storage/cache/log mounts, project quota enforcement, PHP-FPM health, lifecycle/reboot recovery, and safe deprovisioning. Database provisioning/isolation, release build/migration orchestration, backup/restore and rollback also remain separate gates. Do not enable the profile or provision a project service until those checks pass. Never deploy by tag.
+
+## Development/staging dependency baseline
+
+The current runtime intentionally excludes the Redis PHP extension. Projects use Laravel file/database cache and sessions and database queues. Redis is not provisioned by the baseline profile.

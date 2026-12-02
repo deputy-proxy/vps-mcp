@@ -117,7 +117,8 @@ jobs:
       - name: Build pinned Laravel runtime image
         run: docker build --pull -f runtime/laravel-php/Dockerfile -t vps-mcp/laravel-php:ci .
       - name: Verify runtime contract under container restrictions
-        run: runtime/laravel-php/smoke-test.sh vps-mcp/laravel-php:ci
+        # Invoke via bash: this repository script is intentionally stored as mode 100644.
+        run: bash runtime/laravel-php/smoke-test.sh vps-mcp/laravel-php:ci
       - name: Scan runtime image for high and critical vulnerabilities
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -129,7 +130,7 @@ jobs:
           exit-code: '1'
 
   project-dependency-images:
-    name: Verify and scan pinned MySQL and Redis dependency images
+    name: Verify and scan pinned shared MySQL image
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -153,7 +154,6 @@ jobs:
         run: |
           set -euo pipefail
           docker pull dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1
-          docker pull dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae
       - name: Scan MySQL 8.4.13 for high and critical vulnerabilities
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -163,20 +163,10 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: '1'
-      - name: Scan Redis 8.10.3 for high and critical vulnerabilities
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae
-          version: v0.76.2
-          format: table
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: '1'
       - name: Smoke-test DHI entrypoints, credentials and read-only runtime contracts
         run: |
           scripts/project-dependency-smoke-test.sh \
-            dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1 \
-            dhi.io/redis@sha256:0c2f0621ffd277410b03ac735a0f6d33887c925eae8665133d47836ff98f1eae
+            dhi.io/mysql@sha256:50f6fc4ce3fe8c156e912236124ad0efbcfcb02e910158acf6fea3ec18d131f1
 
   publish-laravel-runtime-image:
     name: Publish immutable Laravel runtime image
@@ -218,7 +208,7 @@ jobs:
           [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           IMAGE="ghcr.io/deputy-proxy/vps-mcp-laravel-php@$IMAGE_DIGEST"
           docker pull "$IMAGE"
-          runtime/laravel-php/smoke-test.sh "$IMAGE"
+          bash runtime/laravel-php/smoke-test.sh "$IMAGE"
       - name: Scan the exact published image digest
         uses: aquasecurity/trivy-action@v0.36.0
         env:
@@ -295,7 +285,7 @@ jobs:
   deploy-development:
     name: Deploy development
     needs: [quality, laravel-runtime-image, publish-laravel-runtime-image]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/development' && vars.VPS_DEVELOPMENT_DEPLOY_ENABLED == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/development'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: development

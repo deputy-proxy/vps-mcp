@@ -13,7 +13,7 @@ beforeAll(async () => {
 
 it("lists the Laravel profile as definition-only with a bounded resource plan", () => {
   const result = listServiceProfiles();
-  expect(result.count).toBe(8);
+  expect(result.count).toBe(11);
   expect(result.profiles[0]).toMatchObject({
     id: "laravel-php",
     version: 1,
@@ -70,36 +70,61 @@ it("keeps the PHP-FPM acceptance profile restricted to its original disposable r
   expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-toti-invatam-org-44fadec4d6")).not.toThrow();
 });
 
-it("exposes a shared MySQL acceptance profile with optional per-project Redis, restricted to the two disposable repositories", () => {
-  const result = listServiceProfiles({ includeDefinitionOnly: false });
-  expect(result.count).toBe(2);
-  const profile = result.profiles.find((item) => item.id === "project-dependency-acceptance");
+it("exposes a shared MySQL-only acceptance profile, restricted to the two disposable repositories", () => {
+  const result = listServiceProfiles({ includeDefinitionOnly: true });
+  expect(result.count).toBe(11);
+  const profile = result.profiles.find((item) => item.id === "project-dependency-acceptance" && item.version === 4);
   expect(profile).toMatchObject({
-    id: "project-dependency-acceptance", version: 2, readiness: "deployable",
+    id: "project-dependency-acceptance", version: 4, readiness: "deployable",
     acceptanceRepositoryIds: [
       "deputy-proxy-vps-mcp-isolation-a-947747feeb",
       "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
     ],
-    runtime: { imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:10a7f5152d0bea6be3bde3ea3c6697154f20245128372833629a6d547e298b72", user: "non-root" },
+    runtime: { imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:455b0e88a958e5a848bc1a13c946ae5060c5e37710ae12f1959f5878954045dc", user: "non-root" },
     dependencies: [
       { name: "mysql", required: true, scope: "shared", databaseQuotaMiB: 1536, maxConnections: 12,
         credentialMode: "project-database-user", isolation: "shared-service-unix-socket",
         resources: { cpuMilli: 0, memoryMiB: 0, pids: 0, diskMiB: 0 } },
-      { name: "redis", required: false, scope: "project", credentialMode: "mounted-secret-file",
-        isolation: "project-private-network-and-instance", restartPolicy: "no" },
     ],
     resources: { cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 },
     restartPolicy: "no",
     deployment: { migrations: "disabled", migrationCommand: [], buildCommands: [], seeders: { enabled: false, allowlist: [] } },
   });
   expect(serviceProfileReservationResources(profile!, ["mysql"])).toEqual({ cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 });
-  expect(serviceProfileReservationResources(profile!, ["mysql", "redis"])).toEqual({ cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 });
+  expect(profile!.dependencies.map((dependency) => dependency.name)).toEqual(["mysql"]);
   expect(() => assertServiceProfileDeployable(profile!)).not.toThrow();
   expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-vps-mcp-isolation-a-947747feeb")).not.toThrow();
   expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0")).not.toThrow();
   expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-toti-invatam-org-44fadec4d6")).toThrow("restricted to its disposable acceptance repositories");
   expect(() => assertServiceProfileRepositoryAllowed(profile!, "deputy-proxy-vps-mcp-01d9433d21")).toThrow("restricted to its disposable acceptance repositories");
   expect(() => assertServiceProfileDeployable(getServiceProfile("project-dependency-acceptance", 1))).toThrow("definition-only and cannot be provisioned");
+});
+
+
+it("keeps the original shared infrastructure acceptance profile immutable and adds v3 with the rebuilt mount-safe image", () => {
+  const v2 = getServiceProfile("project-dependency-acceptance", 2);
+  expect(v2.runtime.imageDigest).toBe("ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:10a7f5152d0bea6be3bde3ea3c6697154f20245128372833629a6d547e298b72");
+  const v3 = getServiceProfile("project-dependency-acceptance", 3);
+  expect(v3).toMatchObject({
+    version: 3, readiness: "deployable",
+    runtime: { imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:4eff11ef8eec66dca99e4b3eb9b643918f646bc018926ca540d1898bbd12428b" },
+    acceptanceRepositoryIds: [
+      "deputy-proxy-vps-mcp-isolation-a-947747feeb",
+      "deputy-proxy-vps-mcp-isolation-b-ac4fd60ea0",
+    ],
+  });
+  expect(() => assertServiceProfileDeployable(v3)).not.toThrow();
+  expect(v3.dependencies).toEqual(v2.dependencies);
+  expect(serviceProfileReservationResources(v3, ["mysql"])).toEqual({ cpuMilli: 250, memoryMiB: 512, pids: 64, diskMiB: 2048 });
+  expect(serviceProfileReservationResources(v3, ["mysql", "redis"])).toEqual({ cpuMilli: 450, memoryMiB: 768, pids: 128, diskMiB: 3072 });
+});
+
+it("defines Laravel v6 as the Redis-free shared-MySQL development/staging baseline", () => {
+  const profile = getServiceProfile("laravel-php", 6);
+  expect(profile).toMatchObject({ version: 6, readiness: "definition-only", displayName: "Laravel / PHP 8.4 (shared MySQL, no Redis)", runtime: { imageDigest: "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:455b0e88a958e5a848bc1a13c946ae5060c5e37710ae12f1959f5878954045dc" } });
+  expect(profile.dependencies.map((dependency) => dependency.name)).toEqual(["mysql"]);
+  expect(profile.dependencies[0]).toMatchObject({ scope: "shared", credentialMode: "project-database-user", isolation: "shared-service-unix-socket" });
+  expect(serviceProfileReservationResources(profile)).toEqual({ cpuMilli: 500, memoryMiB: 1024, pids: 128, diskMiB: 10240 });
 });
 
 it("returns isolated profile copies so callers cannot mutate the catalog", () => {
@@ -152,7 +177,7 @@ it("refuses to promote legacy Laravel profiles that provision one MySQL instance
 
 it("rejects unknown profile IDs and versions", () => {
   expect(() => getServiceProfile("unknown-profile")).toThrow("Unknown project environment profile");
-  expect(() => getServiceProfile("laravel-php", 6)).toThrow("Unknown project environment profile");
+  expect(() => getServiceProfile("laravel-php", 7)).toThrow("Unknown project environment profile");
 });
 
 it("fails closed until an immutable image digest is configured and the profile is deployable", () => {

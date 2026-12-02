@@ -167,6 +167,16 @@ laravelPhpV5.dependencies = laravelPhpV5.dependencies.map((dependency) => {
 });
 PROFILES.push(laravelPhpV5);
 
+// Laravel v6 is the current development/staging baseline: shared MySQL only.
+// Historical profile versions remain readable for existing environment records.
+const laravelPhpV6 = structuredClone(laravelPhpV5);
+laravelPhpV6.version = 6;
+laravelPhpV6.displayName = "Laravel / PHP 8.4 (shared MySQL, no Redis)";
+laravelPhpV6.dependencies = laravelPhpV6.dependencies.filter((dependency) => dependency.name === "mysql");
+laravelPhpV6.runtime.imageDigest = "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:455b0e88a958e5a848bc1a13c946ae5060c5e37710ae12f1959f5878954045dc";
+PROFILES.push(laravelPhpV6);
+
+
 // This profile exercises the persistent project-service runtime without
 // enabling Laravel's MySQL/Redis dependency contract. It is intentionally
 // restricted to the disposable VPS acceptance repository.
@@ -274,6 +284,27 @@ projectDependencyAcceptanceV2.dependencies = [
   },
 ];
 PROFILES.push(projectDependencyAcceptanceV2);
+ 
+// Version 3 keeps the shared MySQL and optional Redis contract but pins the
+// Laravel runtime image with the pre-created nested mountpoints from PR #300.
+// Keep v2 immutable for already-provisioned environments and backup identity.
+const projectDependencyAcceptanceV3 = structuredClone(projectDependencyAcceptanceV2);
+projectDependencyAcceptanceV3.version = 3;
+projectDependencyAcceptanceV3.displayName = "Shared infrastructure acceptance v3 (MySQL shared, Redis optional)";
+projectDependencyAcceptanceV3.runtime.imageDigest = "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:4eff11ef8eec66dca99e4b3eb9b643918f646bc018926ca540d1898bbd12428b";
+PROFILES.push(projectDependencyAcceptanceV3);
+
+// Version 4 is the current disposable acceptance profile. Both projects use
+// shared MySQL only; no Redis workload or optional dependency is provisioned.
+const projectDependencyAcceptanceV4 = structuredClone(projectDependencyAcceptanceV3);
+projectDependencyAcceptanceV4.version = 4;
+projectDependencyAcceptanceV4.displayName = "Shared infrastructure acceptance v4 (MySQL only)";
+projectDependencyAcceptanceV4.readiness = "deployable";
+projectDependencyAcceptanceV4.runtime.imageDigest = "ghcr.io/deputy-proxy/vps-mcp-laravel-php@sha256:455b0e88a958e5a848bc1a13c946ae5060c5e37710ae12f1959f5878954045dc";
+projectDependencyAcceptanceV4.dependencies = projectDependencyAcceptanceV4.dependencies.filter((dependency) => dependency.name === "mysql");
+PROFILES.push(projectDependencyAcceptanceV4);
+
+
 
 const lifecycleRoot = path.join(config.dataDir, "service-profiles");
 const lifecycleFile = path.join(lifecycleRoot, "lifecycle.json");

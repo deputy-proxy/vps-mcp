@@ -50,6 +50,7 @@ export async function resolveAllowedDirectory(input: string): Promise<string> {
 
 const MANAGED_WORKSPACE_ROOTS = [
   "/var/lib/vps-mcp/task-workspaces/worktrees",
+  "/var/lib/vps-mcp-development/task-workspaces/worktrees",
   "/srv/vps-mcp-workspaces",
 ] as const;
 const REPOSITORY_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{1,199}$/i;
