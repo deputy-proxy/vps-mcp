@@ -6,7 +6,7 @@ container="laravel-runtime-smoke-$$"
 cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
-output="$(docker run --rm \
+if ! output="$(docker run --rm \
   --network=none \
   --read-only \
   --cap-drop=ALL \
@@ -23,13 +23,19 @@ output="$(docker run --rm \
     composer --version --no-ansi
     node --version
     npm --version
+    node -p "require(process.argv[1]).version" /usr/local/lib/node_modules/npm/node_modules/tar/package.json
     php-fpm -t
-  ' 2>&1)"
+  ' 2>&1)"; then
+  printf '%s\\n' 'Runtime contract command failed:' >&2
+  printf '%s\\n' "$output" >&2
+  exit 1
+fi
 
-printf '%s\n' "$output"
+printf '%s\\n' "$output"
 grep -Eq '^PHP 8\.4\.' <<<"$output"
 grep -Eq '^Composer version 2\.' <<<"$output"
 grep -Eq '^v22\.' <<<"$output"
+grep -Fxq '8.0.0' <<<"$output"
 
 for extension in bcmath exif gd intl mbstring PDO pdo_mysql 'Zend OPcache' pcntl sockets zip; do
   grep -Fxq "$extension" <<<"$output" || {
