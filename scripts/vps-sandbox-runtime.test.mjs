@@ -26,14 +26,27 @@ describe('Podman subprocess environment', () => {
   });
 
   it('launches Podman as a transient user-manager service inside the delegated workload slice', () => {
-    expect(buildPodmanInvocation(['exec', 'container-id', 'mysqladmin', 'ping'])).toEqual({
+    expect(buildPodmanInvocation(['exec', 'container-id', 'mysqladmin', 'ping'], {
+      PATH: '/usr/bin', HOME: '/var/lib/vps-sandbox', TMPDIR: '/var/lib/vps-sandbox/tmp',
+      XDG_RUNTIME_DIR: '/run/user/995', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/995/bus',
+    })).toEqual({
       command: '/usr/bin/systemd-run',
       args: [
         '--user', '--quiet', '--wait', '--pipe', '--collect',
         '--service-type=exec', '--property=Slice=vps-sandbox-workloads.slice',
+        '--setenv=PATH=/usr/bin', '--setenv=HOME=/var/lib/vps-sandbox',
+        '--setenv=TMPDIR=/var/lib/vps-sandbox/tmp', '--setenv=XDG_RUNTIME_DIR=/run/user/995',
+        '--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/995/bus',
         '--', '/usr/bin/podman', '--cgroup-manager=systemd', 'exec', 'container-id', 'mysqladmin', 'ping',
       ],
     });
+  });
+
+  it('rejects invalid Podman environment entries before spawning a process', () => {
+    expect(() => buildPodmanInvocation(['inspect', 'container-id'], { 'BAD=NAME': 'value' }))
+      .toThrow('Podman environment must contain string values with valid variable names');
+    expect(() => buildPodmanInvocation(['inspect', 'container-id'], { PATH: 7 }))
+      .toThrow('Podman environment must contain string values with valid variable names');
   });
 
   it('rejects malformed Podman argument arrays before spawning a process', () => {
