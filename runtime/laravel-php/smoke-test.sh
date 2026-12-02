@@ -35,7 +35,7 @@ printf '%s\\n' "$output"
 grep -Eq '^PHP 8\.4\.' <<<"$output"
 grep -Eq '^Composer version 2\.' <<<"$output"
 grep -Eq '^v22\.' <<<"$output"
-grep -Fxq '8.0.0' <<<"$output"
+grep -Fxq '8.0.2' <<<"$output"
 
 for extension in bcmath exif gd intl mbstring PDO pdo_mysql 'Zend OPcache' pcntl sockets zip; do
   grep -Fxq "$extension" <<<"$output" || {
