@@ -204,7 +204,7 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("admin.command.prepare", {
     title: "Prepare privileged command",
-    description: "Legacy flow for an isolated one-off privileged command only. For bounded multi-command work, use admin.task.authorize once with the complete manifest, then admin.task.execute by index and revoke the grant when finished. This tool prepares but NEVER executes the command. For this one-off path, show the exact command, working directory and timeout and obtain explicit approval in a separate conversation turn before calling admin.command.execute.",
+    description: "Legacy flow for an isolated one-off privileged command only. For bounded multi-command work, use admin.task.authorize once with the complete manifest, then admin.task.execute by index and revoke the grant when finished. This tool prepares but NEVER executes the command. For this one-off path, show the exact command, working directory and timeout and wait for explicit approval in a separate conversation turn before calling admin.command.execute.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       command: z.string().min(1).max(20_000),
