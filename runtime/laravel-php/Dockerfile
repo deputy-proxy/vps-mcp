@@ -29,8 +29,11 @@ RUN apt-get update \
 FROM docker.io/library/composer:2.9.2@sha256:ebf71d99335126039325670627d3168fba3a1678e97740e9fbda69525f2831bf AS composer
 FROM docker.io/library/node:22.23.0-bookworm-slim@sha256:dc73bdac873c82e6cbfa496e35dd6e27a20302ebba043d0d9646708df19a9996 AS node
 RUN npm install --global npm@12.2.3 \
-    && npm install --prefix /usr/local/lib/node_modules/npm --no-save --package-lock=false --force tar@8.0.0 \
-    && grep -Fq 8.0.0 /usr/local/lib/node_modules/npm/node_modules/tar/package.json \
+    && mkdir -p /tmp/npm-tar-patch \
+    && npm install --prefix /tmp/npm-tar-patch --no-save --package-lock=false tar@8.0.0 \
+    && cp -a /tmp/npm-tar-patch/node_modules/. /usr/local/lib/node_modules/npm/node_modules/ \
+    && grep -Fq '"version": "8.0.0"' /usr/local/lib/node_modules/npm/node_modules/tar/package.json \
+    && rm -rf /tmp/npm-tar-patch \
     && npm cache clean --force
 
 FROM docker.io/library/php:8.4.28-fpm-bookworm@sha256:1472c4a0440979669c27e93c6f60f80107cf49e285d326780f29bedd5393501b AS runtime
