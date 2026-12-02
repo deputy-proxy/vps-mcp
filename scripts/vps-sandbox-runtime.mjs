@@ -1458,13 +1458,19 @@ export function buildPodmanEnvironment(runtimeEnvironment = process.env) {
 export function buildPodmanInvocation(args) {
   assert(Array.isArray(args) && args.every((arg) => typeof arg === 'string'),
     'Podman arguments must be a string array');
-  // The runtime service is outside the vps-sandbox user manager's delegated
-  // cgroup tree. Run Podman in a transient user scope so systemd places the
-  // client inside the delegated tree. The systemd cgroup manager creates
-  // workload scopes beneath vps-sandbox-workloads.slice without cgroupfs writes to subordinate-UID dirs.
+  // The runtime control-plane service is outside the vps-sandbox user manager's
+  // cgroup tree. A transient *service* is started by that user manager directly
+  // inside the delegated workload slice. Do not use --scope here: systemd would
+  // have to migrate the system-service client PID across the cgroup boundary,
+  // which the kernel correctly rejects. Podman can then create container scopes
+  // as siblings beneath the same slice, retaining the slice's resource limits.
   return {
     command: SYSTEMD_RUN,
-    args: ['--user', '--scope', '--quiet', '--', PODMAN, '--cgroup-manager=systemd', ...args],
+    args: [
+      '--user', '--quiet', '--wait', '--pipe', '--collect',
+      '--service-type=exec', '--property=Slice=vps-sandbox-workloads.slice',
+      '--', PODMAN, '--cgroup-manager=systemd', ...args,
+    ],
   };
 }
 async function runPodman(args, timeout = DEFAULT_TIMEOUT_MS, maxBuffer = MAX_RESPONSE_BYTES) {
