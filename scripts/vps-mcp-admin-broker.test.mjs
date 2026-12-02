@@ -38,6 +38,33 @@ describe('administrative broker request validation', () => {
   });
 });
 
+describe('unrestricted administrative shell', () => {
+  const shell = (overrides = {}) => ({ action: 'shell', command: 'id', cwd: '/', requester: { clientId: 'test-client', subject: 'test-user' }, timeoutMs: 900_000, maxOutputBytes: 1_048_576, ...overrides });
+
+  it('validates arbitrary shell requests while rejecting malformed input', () => {
+    expect(validateRequest(shell())).toMatchObject({ action: 'shell', command: 'id', cwd: '/' });
+    expect(() => validateRequest(shell({ cwd: 'relative' }))).toThrow('absolute');
+    expect(() => validateRequest(shell({ timeoutMs: 900_001 }))).toThrow('timeoutMs');
+    expect(() => validateRequest(shell({ maxOutputBytes: 1_048_577 }))).toThrow('maxOutputBytes');
+    expect(() => validateRequest({ ...shell(), extra: true })).toThrow('unexpected');
+  });
+
+  it('executes a root command directly without a prepare token or manifest', async () => {
+    const result = await handleRequest(JSON.stringify(shell()), { isDisabled: enabled, audit, runCommand });
+    expect(result).toMatchObject({ exitCode: 0, stdout: 'uid=0(root)\\n', auditRecorded: true });
+    expect(runCommand).toHaveBeenCalledWith({ command: 'id', cwd: '/', timeoutMs: 900_000, maxOutputBytes: 1_048_576 });
+    expect(audit).toHaveBeenNthCalledWith(1, expect.objectContaining({ event: 'unrestricted_shell_started', requester: { clientId: 'test-client', subject: 'test-user' } }));
+    expect(audit).toHaveBeenNthCalledWith(2, expect.objectContaining({ event: 'unrestricted_shell_executed', exitCode: 0 }));
+  });
+
+  it('does not execute when emergency-disabled or when the starting audit fails', async () => {
+    await expect(handleRequest(JSON.stringify(shell()), { isDisabled: async () => true, audit, runCommand })).rejects.toThrow('emergency-disabled');
+    const brokenAudit = vi.fn(async () => { throw new Error('audit unavailable'); });
+    await expect(handleRequest(JSON.stringify(shell()), { isDisabled: enabled, audit: brokenAudit, runCommand })).rejects.toThrow('audit unavailable');
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+});
+
 describe('administrative broker approval flow', () => {
   it('reports disabled status without executing anything', async () => {
     const result = await handleRequest(JSON.stringify({ action: 'status' }), { isDisabled: async () => true });
