@@ -89,7 +89,7 @@ export function createMcpServer(): McpServer {
   };
   const server = new McpServer(
     { name: "vps-mcp", version: VERSION },
-    { instructions: "Authenticated VPS administration and development execution. Filesystem tool paths and ordinary terminal working directories are restricted to configured allowed roots. The terminal tool runs as the unprivileged service account. Root-equivalent administration is available only through the socket-activated broker. It supports explicit one-task grants bound to the authenticated identity, host environment, exact command manifest, expiry and execution limits; legacy exact-command approvals remain available." },
+    { instructions: "Authenticated VPS administration and development execution. Filesystem tool paths and ordinary terminal working directories are restricted to configured allowed roots. The terminal tool runs as the unprivileged service account. Root-equivalent administration is available only through the socket-activated broker. For bounded multi-command privileged work, default to one explicit task grant: present the complete command manifest, obtain approval, call admin.task.authorize once, execute only its indexed commands, then revoke the grant. This avoids repeated approvals for each command in the same bounded task. Use legacy admin.command.prepare/admin.command.execute only for isolated one-off privileged commands. Every task grant remains bound to the authenticated identity, host environment, exact manifest, expiry and execution limits." },
   );
 
   server.registerTool("system.health", {
@@ -162,7 +162,7 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("admin.task.authorize", {
     title: "Authorize a bounded administrative task",
-    description: "Create a time-limited root task grant bound to this authenticated identity and this broker's configured environment. The exact command manifest, task scope, expiry and per-command execution limits are shown in the result. Calling this tool is the explicit user approval step; never call it without the user's approval of the complete manifest. Commands not listed cannot run under the grant. Grants are revoked on broker restart and can be explicitly revoked.",
+    description: "Preferred flow for bounded multi-command privileged tasks. Show the user the complete command manifest and obtain explicit approval before calling this tool once. Execute each approved command by its manifest index with admin.task.execute, then revoke the grant with admin.task.revoke. Do not request a separate approval for every command in the same approved task. The grant is bound to this authenticated identity, the broker's configured environment, exact commands, working directories, expiry and per-command limits. Commands not listed cannot run. Grants are revoked on broker restart and can be explicitly revoked.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       taskId: z.string().min(1).max(128),
@@ -204,7 +204,7 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("admin.command.prepare", {
     title: "Prepare privileged command",
-    description: "Prepare an exact root-shell command for review. Returns the full command, working directory, digest and a short-lived single-use token. This tool NEVER executes the command. The assistant must show the exact command to the user and wait for explicit approval in a separate conversation turn before calling admin.command.execute.",
+    description: "Legacy flow for an isolated one-off privileged command only. For bounded multi-command work, use admin.task.authorize once with the complete manifest, then admin.task.execute by index and revoke the grant when finished. This tool prepares but NEVER executes the command. For this one-off path, show the exact command, working directory and timeout and obtain explicit approval in a separate conversation turn before calling admin.command.execute.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       command: z.string().min(1).max(20_000),
@@ -225,7 +225,7 @@ export function createMcpServer(): McpServer {
 
   server.registerTool("admin.command.execute", {
     title: "Execute approved privileged command",
-    description: "Execute a previously prepared root-shell command. Only call this after the user explicitly approves the exact command, working directory and timeout shown by admin.command.prepare in a separate conversation turn. Never infer approval from a general request to implement this feature or from the presence of the token. The token is short-lived and single-use.",
+    description: "Legacy one-off execution path. Use only for an isolated privileged command, not as a per-command approval loop for a bounded multi-command task. For task-scoped work, use admin.task.execute with the index from the already approved manifest. Here, execute only after explicit approval of the exact command, working directory and timeout returned by admin.command.prepare. Never infer approval from a general request or token presence. The token is short-lived and single-use.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     inputSchema: { approvalToken: z.string().regex(/^[a-f0-9]{64}$/), confirm: z.literal(true) },
   }, async ({ approvalToken, confirm }, extra) => guarded(() => safely(async () => {
