@@ -7,7 +7,7 @@ This is the first immutable runtime image for the `laravel-php` project service 
 - Target platform: `linux/amd64` (the current VPS host architecture).
 - PHP: 8.4.28 with FPM and the Laravel extensions listed in `smoke-test.sh`.
 - Composer: 2.9.2.
-- Node.js: 22.23.0 and npm 12.2.3. npm’s bundled `tar` dependency is explicitly upgraded to 8.0.0 to address CVE-2026-140252, and the runtime smoke test verifies the patched version.
+- Node.js: 22.23.0 and npm 12.2.3. npm’s bundled `tar` dependency is upgraded to 8.0.0 from an isolated temporary npm project to address CVE-2026-140252; this avoids resolving npm’s complete own dependency tree. The runtime smoke test verifies the patched version.
 - Default image user: UID/GID 10001 (`app`), never root.
 - FPM listens on TCP port 9000 and writes diagnostics to stderr.
 - Runtime containers must use a read-only root filesystem, no network by default, all capabilities dropped, `no-new-privileges`, bounded tmpfs, and explicit project-owned writable mounts.
