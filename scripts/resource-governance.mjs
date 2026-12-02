@@ -198,7 +198,7 @@ function processStartTime(pid) {
   } catch { return null; }
 }
 
-function ownerIsAlive(owner) {
+export function ownerIsAlive(owner) {
   if (!Number.isInteger(owner?.pid) || owner.pid < 1 || typeof owner.startTime !== 'string') return null;
   try { process.kill(owner.pid, 0); } catch (error) { if (error.code === 'ESRCH') return false; if (error.code === 'EPERM') return true; return null; }
   const currentStart = processStartTime(owner.pid);
