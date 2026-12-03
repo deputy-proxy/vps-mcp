@@ -20,7 +20,7 @@ describe('administrative broker request validation', () => {
   it('rejects missing, extra and unsupported fields', () => {
     expect(() => validateRequest({ action: 'status', command: 'id' })).toThrow('Unexpected');
     expect(() => validateRequest({ ...prepare(), extra: true })).toThrow('unexpected');
-    expect(() => validateRequest({ action: 'shell', command: 'id' })).toThrow('Unsupported');
+    expect(() => validateRequest({ action: 'shell', command: 'id' })).toThrow('unexpected');
     expect(() => validateRequest(taskGrant({ commands: [{ command: 'id; rm -rf /', cwd: '/', timeoutMs: 1000, maxOutputBytes: 4096 }] }))).toThrow('exactly');
     expect(() => validateRequest(taskGrant({ ttlSeconds: 86401 }))).toThrow('ttlSeconds');
     expect(() => validateRequest({ action: 'execute', approvalToken: 'a'.repeat(64), confirm: false, requester: { clientId: 'test-client', subject: 'test-user' } })).toThrow('Explicit confirmation');
@@ -35,6 +35,33 @@ describe('administrative broker request validation', () => {
     expect(() => validateRequest(prepare({ cwd: 'tmp' }))).toThrow('absolute');
     expect(() => validateRequest(prepare({ timeoutMs: 900_001 }))).toThrow('timeoutMs');
     expect(() => validateRequest(prepare({ maxOutputBytes: 0 }))).toThrow('maxOutputBytes');
+  });
+});
+
+describe('unrestricted administrative shell', () => {
+  const shell = (overrides = {}) => ({ action: 'shell', command: 'id', cwd: '/', requester: { clientId: 'test-client', subject: 'test-user' }, timeoutMs: 900_000, maxOutputBytes: 1_048_576, ...overrides });
+
+  it('validates arbitrary shell requests while rejecting malformed input', () => {
+    expect(validateRequest(shell())).toMatchObject({ action: 'shell', command: 'id', cwd: '/' });
+    expect(() => validateRequest(shell({ cwd: 'relative' }))).toThrow('absolute');
+    expect(() => validateRequest(shell({ timeoutMs: 900_001 }))).toThrow('timeoutMs');
+    expect(() => validateRequest(shell({ maxOutputBytes: 1_048_577 }))).toThrow('maxOutputBytes');
+    expect(() => validateRequest({ ...shell(), extra: true })).toThrow('unexpected');
+  });
+
+  it('executes a root command directly without a prepare token or manifest', async () => {
+    const result = await handleRequest(JSON.stringify(shell()), { isDisabled: enabled, audit, runCommand });
+    expect(result).toMatchObject({ exitCode: 0, stdout: 'uid=0(root)\n', auditRecorded: true });
+    expect(runCommand).toHaveBeenCalledWith({ command: 'id', cwd: '/', timeoutMs: 900_000, maxOutputBytes: 1_048_576 });
+    expect(audit).toHaveBeenNthCalledWith(1, expect.objectContaining({ event: 'unrestricted_shell_started', requester: { clientId: 'test-client', subject: 'test-user' } }));
+    expect(audit).toHaveBeenNthCalledWith(2, expect.objectContaining({ event: 'unrestricted_shell_executed', exitCode: 0 }));
+  });
+
+  it('does not execute when emergency-disabled or when the starting audit fails', async () => {
+    await expect(handleRequest(JSON.stringify(shell()), { isDisabled: async () => true, audit, runCommand })).rejects.toThrow('emergency-disabled');
+    const brokenAudit = vi.fn(async () => { throw new Error('audit unavailable'); });
+    await expect(handleRequest(JSON.stringify(shell()), { isDisabled: enabled, audit: brokenAudit, runCommand })).rejects.toThrow('audit unavailable');
+    expect(runCommand).not.toHaveBeenCalled();
   });
 });
 

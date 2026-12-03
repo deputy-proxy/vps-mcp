@@ -58,6 +58,25 @@ export async function getAdminStatus() {
   }
 }
 
+export async function executeAdminShellCommand(input: AdminPrepareInput) {
+  const command = input.command;
+  const cwd = input.cwd ?? '/';
+  const timeoutMs = input.timeoutMs ?? 900_000;
+  const maxOutputBytes = input.maxOutputBytes ?? 1_048_576;
+  if (!command.trim()) throw new Error('Command cannot be empty');
+  return await brokerRequest<{
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    timedOut: boolean;
+    truncated: boolean;
+    requestSha256: string;
+    durationMs: number;
+    auditRecorded: boolean;
+    auditError?: string;
+  }>({ action: 'shell', command, cwd, timeoutMs, maxOutputBytes, requester: input.requester }, 920_000);
+}
+
 export async function prepareAdminCommand(input: AdminPrepareInput) {
   const command = input.command;
   const cwd = input.cwd ?? '/';

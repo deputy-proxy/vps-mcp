@@ -7,7 +7,7 @@ import { config } from "./config.js";
 import { hasRequiredScopes, isAdminClientAllowed, resolveAdminClientId } from "./security.js";
 import { VERSION } from "./version.js";
 import { executeCommand } from "./executions.js";
-import { authorizeAdminTask, executeAdminTaskCommand, executeApprovedAdminCommand, getAdminStatus, prepareAdminCommand, revokeAdminTask } from "./admin.js";
+import { authorizeAdminTask, executeAdminTaskCommand, executeAdminShellCommand, executeApprovedAdminCommand, getAdminStatus, prepareAdminCommand, revokeAdminTask } from "./admin.js";
 import { listDirectory, readFile, writeFile } from "./filesystem.js";
 import { isRuntimeOperation, runRuntimeOperation } from "./runtime.js";
 import { applyRepositoryBranchPolicy, fetchRepository, inspectRepository, listRepositories, registerRepository, removeRepository, updateRepository, validateRepository } from "./repositories.js";
@@ -89,7 +89,7 @@ export function createMcpServer(): McpServer {
   };
   const server = new McpServer(
     { name: "vps-mcp", version: VERSION },
-    { instructions: "Authenticated VPS administration and development execution. Filesystem tool paths and ordinary terminal working directories are restricted to configured allowed roots. The terminal tool runs as the unprivileged service account. Root-equivalent administration is available only through the socket-activated broker. For bounded multi-command privileged work, default to one explicit task grant: present the complete manifest of commands, obtain approval, call admin.task.authorize once, execute only its indexed commands, then revoke the grant. This avoids repeated approvals for each command in the same bounded task. Use legacy admin.command.prepare/admin.command.execute only for isolated one-off privileged commands. Every task grant remains bound to the authenticated identity, host environment, exact manifest, expiry and execution limits." },
+    { instructions: "Authenticated VPS administration and development execution. The terminal tool runs as the unprivileged service account. For general VPS administration, use admin.shell.execute directly: it runs arbitrary Bash commands as root through the socket-activated broker without a command manifest or per-command conversational approval. Access remains restricted to the exact authenticated MCP client and user subject allowlists; the broker emergency-disable switch and execution/output ceilings remain active. Commands can alter or destroy any host resource available to root. Use admin.task.authorize only when a task specifically requires a fixed, auditable command manifest. Use legacy admin.command.prepare/admin.command.execute only for isolated one-off commands." },
   );
 
   server.registerTool("system.health", {
@@ -159,6 +159,27 @@ export function createMcpServer(): McpServer {
     authMode: config.authMode,
     authorization: config.authMode === "oauth" ? "Exact client ID and subject allowlists" : "Explicit shared bearer-token allowlist",
   }))));
+
+  server.registerTool("admin.shell.execute", {
+    title: "Execute unrestricted root shell command",
+    description: "Execute an arbitrary Bash command as root on the VPS through the separate root-owned administrative broker. No command manifest or per-command conversational approval is required. Access is limited to the exact authenticated MCP client and user subject allowlists. Commands can modify or destroy any host resource available to root. Execution remains subject to the broker emergency-disable switch, a 15-minute timeout, a 1 MiB output ceiling, serialized execution and root-only audit logging.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      command: z.string().min(1).max(20_000),
+      cwd: z.string().min(1).max(4096).optional(),
+      timeoutMs: z.number().int().positive().max(900_000).optional(),
+      maxOutputBytes: z.number().int().positive().max(1_048_576).optional(),
+    },
+  }, async ({ command, cwd, timeoutMs, maxOutputBytes }, extra) => guarded(() => safely(async () => {
+    assertAdminCallerAllowed(extra);
+    return await executeAdminShellCommand({
+      command,
+      ...(cwd ? { cwd } : {}),
+      ...(timeoutMs ? { timeoutMs } : {}),
+      ...(maxOutputBytes ? { maxOutputBytes } : {}),
+      requester: { clientId: adminCallerClientId(extra)!, ...(adminCallerSubject(extra) ? { subject: adminCallerSubject(extra)! } : {}) },
+    });
+  })));
 
   server.registerTool("admin.task.authorize", {
     title: "Authorize a bounded administrative task",

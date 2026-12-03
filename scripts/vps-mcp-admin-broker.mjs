@@ -31,6 +31,15 @@ export function validateRequest(value) {
     if (Object.keys(value).length !== 1) throw new Error('Unexpected status request properties');
     return { action: 'status' };
   }
+  if (value.action === 'shell') {
+    if (Object.keys(value).sort().join(',') !== 'action,command,cwd,maxOutputBytes,requester,timeoutMs') throw new Error('Shell request has unexpected or missing properties');
+    if (typeof value.command !== 'string' || !value.command.trim() || Buffer.byteLength(value.command, 'utf8') > MAX_COMMAND_BYTES) throw new Error('Command must contain 1 to 20000 UTF-8 bytes');
+    if (typeof value.cwd !== 'string' || !path.isAbsolute(value.cwd) || value.cwd.length > 4096) throw new Error('Working directory must be an absolute path');
+    const requester = validateRequester(value.requester);
+    if (!Number.isInteger(value.timeoutMs) || value.timeoutMs < 1 || value.timeoutMs > MAX_TIMEOUT_MS) throw new Error(`timeoutMs must be between 1 and ${MAX_TIMEOUT_MS}`);
+    if (!Number.isInteger(value.maxOutputBytes) || value.maxOutputBytes < 1 || value.maxOutputBytes > MAX_OUTPUT_BYTES) throw new Error(`maxOutputBytes must be between 1 and ${MAX_OUTPUT_BYTES}`);
+    return { action: 'shell', command: value.command, cwd: value.cwd, requester, timeoutMs: value.timeoutMs, maxOutputBytes: value.maxOutputBytes };
+  }
   if (value.action === 'authorize-task') {
     if (Object.keys(value).sort().join(',') !== 'action,commands,environment,requester,scope,taskId,ttlSeconds') throw new Error('Task authorization request has unexpected or missing properties');
     const requester = validateRequester(value.requester);
@@ -115,6 +124,36 @@ export async function handleRequest(raw, dependencies = {}) {
     return { enabled: !(await disabled()), broker: 'vps-mcp-admin-broker', approvalTtlSeconds: APPROVAL_TTL_MS / 1000, maxTimeoutMs: MAX_TIMEOUT_MS, maxOutputBytes: MAX_OUTPUT_BYTES, taskAuthorization: true, environment: process.env.VPS_MCP_ENVIRONMENT ?? null };
   }
   if (await disabled()) throw new Error('Privileged execution is emergency-disabled');
+  if (request.action === 'shell') {
+    if (commandInProgress) throw new Error('Another privileged command is already running');
+    const cwd = await realpath(request.cwd);
+    const cwdStat = await stat(cwd);
+    if (!cwdStat.isDirectory()) throw new Error('Working directory is not a directory');
+    commandInProgress = true;
+    const startedAt = Date.now();
+    const commandInput = { command: request.command, cwd, timeoutMs: request.timeoutMs, maxOutputBytes: request.maxOutputBytes };
+    const digest = commandDigest(request.command, cwd, request.timeoutMs, request.maxOutputBytes);
+    try {
+      if (await disabled()) throw new Error('Privileged execution was emergency-disabled before command execution');
+      await writeAudit({ event: 'unrestricted_shell_started', requester: request.requester, uid: process.getuid?.() ?? 0, command: bounded(request.command, MAX_COMMAND_BYTES), cwd, requestSha256: digest });
+      const result = await (dependencies.runCommand ?? runCommand)(commandInput);
+      const durationMs = Date.now() - startedAt;
+      let auditRecorded = true;
+      let auditError;
+      try {
+        await writeAudit({ event: 'unrestricted_shell_executed', requester: request.requester, uid: process.getuid?.() ?? 0, command: bounded(request.command, MAX_COMMAND_BYTES), cwd, requestSha256: digest, durationMs, exitCode: result.exitCode, timedOut: result.timedOut, truncated: result.truncated, stdout: bounded(result.stdout, MAX_AUDIT_OUTPUT_BYTES), stderr: bounded(result.stderr, MAX_AUDIT_OUTPUT_BYTES) });
+      } catch (error) {
+        auditRecorded = false;
+        auditError = bounded(error.message, 4096);
+      }
+      return { ...result, requestSha256: digest, durationMs, auditRecorded, ...(auditError ? { auditError } : {}) };
+    } catch (error) {
+      await writeAudit({ event: 'unrestricted_shell_failed', requester: request.requester, command: bounded(request.command, MAX_COMMAND_BYTES), cwd, requestSha256: digest, durationMs: Date.now() - startedAt, error: bounded(error.message, 4096) }).catch(() => {});
+      throw error;
+    } finally {
+      commandInProgress = false;
+    }
+  }
   if (request.action === 'authorize-task') {
     const brokerEnvironment = process.env.VPS_MCP_ENVIRONMENT;
     if (!brokerEnvironment || request.environment !== brokerEnvironment) throw new Error(`Task authorization environment mismatch; this broker is configured for ${brokerEnvironment ?? 'unconfigured'}`);
