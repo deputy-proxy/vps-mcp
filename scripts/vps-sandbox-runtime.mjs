@@ -581,7 +581,7 @@ async function readWorkloadRecords(options = {}) {
           assert(new Set(record.dependencies.map((item) => item.name)).size === record.dependencies.length
             && record.dependencies.every((item) => isValidProjectServiceDependency(item, record.environmentId, true, record.profileVersion)), 'Project-service dependency workload identities are invalid');
           assert(Boolean(record.projectMounts?.mysqlSocket) === record.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'Project-service shared MySQL dependency and socket mount do not match');
-          if ((record.profileId === 'laravel-php' && record.profileVersion >= 5) || (record.profileId === 'project-dependency-acceptance' && record.profileVersion >= 2)) {
+          if ((record.profileId === 'laravel-php' && record.profileVersion >= 5) || (record.profileId === 'project-dependency-acceptance' && record.profileVersion >= 4)) {
             assert(record.dependencies.every((item) => isValidNewProjectServiceDependency(item, record.environmentId, record.profileVersion))
               && record.dependencies.some((item) => item.name === 'mysql' && item.serviceId === SHARED_MYSQL_SERVICE.id), 'Shared-service project dependency manifest is invalid');
           }
